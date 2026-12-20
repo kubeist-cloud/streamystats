@@ -17,7 +17,11 @@ const ChatDialog = dynamic(
 interface ChatDialogWrapperProps {
   chatConfigured: boolean;
   me?: User;
-  server?: { url: string; internalUrl?: string | null };
+  server?: {
+    url: string;
+    internalUrl?: string | null;
+    seerrUrl?: string | null;
+  };
 }
 
 export function ChatDialogWrapper({

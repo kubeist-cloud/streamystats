@@ -10,6 +10,7 @@ import {
   Bot,
   ExternalLink,
   Film,
+  ListVideo,
   Sparkles,
   Tv,
 } from "lucide-react";
@@ -54,10 +55,16 @@ import { chatRehypePlugins } from "@/lib/ai/chat-markdown";
 import type { User } from "@/lib/types";
 import JellyfinAvatar from "./JellyfinAvatar";
 
+interface ChatServerInfo {
+  url: string;
+  internalUrl?: string | null;
+  seerrUrl?: string | null;
+}
+
 interface ChatDialogProps {
   chatConfigured: boolean;
   me?: User;
-  server?: { url: string; internalUrl?: string | null };
+  server?: ChatServerInfo;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }
@@ -76,7 +83,73 @@ interface ChatItemData {
 interface ItemCardProps {
   item: ChatItemData;
   serverId: string;
-  server: { url: string; internalUrl?: string | null };
+  server: ChatServerInfo;
+}
+
+export function WatchlistLink({
+  watchlistId,
+  serverId,
+  children,
+}: {
+  watchlistId: string;
+  serverId: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <Link
+      href={`/servers/${serverId}/watchlists/${watchlistId}`}
+      className="inline-flex items-center gap-1.5 px-2.5 py-1 mx-0.5 rounded-full bg-primary/10 border border-primary/20 text-primary text-sm font-medium hover:bg-primary/15 transition-colors align-middle"
+    >
+      <ListVideo className="h-3.5 w-3.5" />
+      {children || "Watchlist"}
+    </Link>
+  );
+}
+
+export function SeerrLink({
+  mediaType,
+  tmdbId,
+  seerrUrl,
+  children,
+}: {
+  mediaType: string;
+  tmdbId: string;
+  seerrUrl?: string | null;
+  children?: React.ReactNode;
+}) {
+  const Icon = mediaType === "movie" ? Film : Tv;
+  const title =
+    typeof children === "string" && children.trim()
+      ? children
+      : "View on Seerr";
+
+  const inner = (
+    <span className="inline-flex items-center gap-2 px-3 py-1.5 my-1 rounded-lg bg-card border border-border hover:bg-accent transition-colors max-w-xs align-middle">
+      <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
+      <span className="text-sm font-medium truncate">{title}</span>
+      <span className="text-[10px] uppercase tracking-wide text-muted-foreground border border-border rounded px-1 py-0.5 shrink-0">
+        {mediaType === "tv" ? "TV" : "Movie"}
+      </span>
+      {seerrUrl && (
+        <ExternalLink className="h-3 w-3 text-muted-foreground shrink-0" />
+      )}
+    </span>
+  );
+
+  if (!seerrUrl) {
+    return inner;
+  }
+
+  return (
+    <a
+      href={`${seerrUrl}/${mediaType}/${tmdbId}`}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-block align-middle"
+    >
+      {inner}
+    </a>
+  );
 }
 
 function ItemCard({ item, serverId, server }: ItemCardProps) {
@@ -306,6 +379,34 @@ export function ChatDialog({
               <ExternalLink className="h-3 w-3" />
             </Link>
           );
+        }
+
+        if (href?.startsWith("watchlist://")) {
+          const watchlistId = href.replace("watchlist://", "");
+          return (
+            <WatchlistLink watchlistId={watchlistId} serverId={serverId}>
+              {children}
+            </WatchlistLink>
+          );
+        }
+
+        if (href?.startsWith("seerr://")) {
+          const [mediaType, tmdbId] = href.replace("seerr://", "").split("/");
+          if (
+            (mediaType === "movie" || mediaType === "tv") &&
+            tmdbId &&
+            /^\d+$/.test(tmdbId)
+          ) {
+            return (
+              <SeerrLink
+                mediaType={mediaType}
+                tmdbId={tmdbId}
+                seerrUrl={server?.seerrUrl}
+              >
+                {children}
+              </SeerrLink>
+            );
+          }
         }
 
         return (

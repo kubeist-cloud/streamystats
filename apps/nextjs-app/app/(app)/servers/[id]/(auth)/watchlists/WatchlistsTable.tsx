@@ -23,6 +23,7 @@ import {
   Megaphone,
   MoreHorizontal,
   Pencil,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
@@ -377,6 +378,15 @@ export function WatchlistsTable({
                     className="text-xs font-medium px-2 py-0.5 text-muted-foreground border-border/50 shrink-0"
                   >
                     Shared
+                  </Badge>
+                )}
+                {watchlist.source === "ai" && (
+                  <Badge
+                    variant="outline"
+                    className="text-xs font-medium px-2 py-0.5 gap-1 text-primary border-primary/30 shrink-0"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    AI Curated
                   </Badge>
                 )}
                 {(watchlist as { isPromoted?: boolean }).isPromoted && (
