@@ -7,7 +7,6 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { SideBar } from "@/components/SideBar";
 import { SuspenseLoading } from "@/components/SuspenseLoading";
-import { UpdateNotifier } from "@/components/UpdateNotifier";
 import { Separator } from "@/components/ui/separator";
 import {
   Sidebar,
@@ -42,7 +41,6 @@ async function SideBarContent({ params }: { params: Promise<{ id: string }> }) {
   return (
     <>
       <SideBar servers={servers} me={me} allowedToCreateServer={isAdmin} />
-      {isAdmin && <UpdateNotifier />}
     </>
   );
 }
