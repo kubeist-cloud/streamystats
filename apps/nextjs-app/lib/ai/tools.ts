@@ -1067,7 +1067,8 @@ function createRecommendationTools({
         const recommendations = await getSimilarStatistics({
           serverId,
           userId,
-          limit: limit * 2,
+          // Filtered requests over-fetch so one type can't crowd out another.
+          limit: type === "all" ? limit * 2 : Math.max(limit * 4, 40),
         });
 
         const filtered =
@@ -1121,7 +1122,7 @@ function createRecommendationTools({
           message:
             enrichedRecs.length > 0
               ? `Found ${enrichedRecs.length} personalized recommendations with reasoning`
-              : "Unable to generate recommendations. Make sure embeddings are configured and you have watch history.",
+              : "No unwatched library recommendations matched directly from watch history. Use getMostWatchedItems or getWatchHistory to understand the user's taste, then recommend library items or search for requestable titles.",
         };
       },
     }),
