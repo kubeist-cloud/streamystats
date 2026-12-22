@@ -974,6 +974,9 @@ export const watchlists = pgTable(
       onDelete: "set null",
     }),
     aiGeneratedAt: timestamp("ai_generated_at", { withTimezone: true }),
+    // Jellyfin-native playlist mirroring this watchlist, kept in sync on
+    // every mutation. Null until the first successful sync.
+    jellyfinPlaylistId: text("jellyfin_playlist_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 

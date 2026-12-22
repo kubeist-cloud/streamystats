@@ -42,7 +42,7 @@ export function ChatDialogWrapper({
           setHasOpened(true);
           setOpen(true);
         }}
-        aria-label="Open AI Assistant"
+        aria-label="Ask Gaylord"
       >
         <Sparkles className="h-4 w-4" />
       </Button>

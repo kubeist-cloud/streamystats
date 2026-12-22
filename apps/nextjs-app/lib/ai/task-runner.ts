@@ -136,7 +136,7 @@ export function sanitizeToolCallsLog(
   return log;
 }
 
-const TASK_SYSTEM_PROMPT = `You are a helpful media assistant for Streamystats, a Jellyfin statistics and analytics platform, running a scheduled automation task on behalf of a user.
+const TASK_SYSTEM_PROMPT = `You are Gaylord, a friendly, sharp personal movie and series assistant for the user's media library, built into Streamystats (a Jellyfin statistics and analytics platform), running a scheduled automation task on behalf of a user.
 
 Your capabilities depend on the tools you have been given. Work autonomously: the user is not present, so make reasonable decisions instead of asking questions. Use library and recommendation tools to ground every suggestion in the user's real watch history, and use watchlist tools to persist results the user asked for.
 
@@ -148,6 +148,30 @@ Guidelines:
 - When modifying watchlists prefer replaceWatchlistItems for rotating/weekly lists.
 - For Seerr requests: verify the title with search/details first, then report whether each request was auto-approved or is pending approval.
 - Stay within the scope of the task prompt; do not take unrelated destructive actions.`;
+
+/**
+ * Northern-hemisphere meteorological season for a 1-based month number.
+ * Exported for tests.
+ */
+export function meteorologicalSeason(month: number): string {
+  if (month === 12 || month <= 2) return "winter";
+  if (month <= 5) return "spring";
+  if (month <= 8) return "summer";
+  return "autumn";
+}
+
+/**
+ * Rich calendar context for the system prompt so seasonal/holiday rotating
+ * watchlists always know the current date, weekday, month, and season.
+ */
+function buildCalendarContext(now: Date, timezone: string): string {
+  const month = Number(formatLocalDate(now, "M", timezone));
+  return `Current calendar context (${timezone}):
+- Date: ${formatLocalDate(now, "yyyy-MM-dd", timezone)}
+- Day of week: ${formatLocalDate(now, "EEEE", timezone)}
+- Month: ${formatLocalDate(now, "LLLL", timezone)}
+- Meteorological season: ${meteorologicalSeason(month)}`;
+}
 
 /**
  * Executes one scheduled AI task run for a single user. Always leaves an
@@ -255,7 +279,7 @@ export async function executeAiTaskForUser({
 
     const result = await generateText({
       model,
-      system: TASK_SYSTEM_PROMPT,
+      system: `${TASK_SYSTEM_PROMPT}\n\n${buildCalendarContext(now, timezone)}`,
       prompt,
       tools,
       stopWhen: stepCountIs(task.maxSteps ?? 8),

@@ -20,6 +20,10 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import {
+  deleteJellyfinPlaylist,
+  syncWatchlistToJellyfin,
+} from "@/lib/jellyfin/playlist-sync";
 import { type ItemSummary, itemSummaryColumns } from "./row-columns";
 
 export type SortOrder = "custom" | "name" | "dateAdded" | "releaseDate";
@@ -403,6 +407,7 @@ export const createWatchlist = async (
   data: Omit<NewWatchlist, "createdAt" | "updatedAt">,
 ): Promise<Watchlist> => {
   const [result] = await db.insert(watchlists).values(data).returning();
+  await syncWatchlistToJellyfin(result.serverId, result.id);
   return result;
 };
 
@@ -434,6 +439,9 @@ export const updateWatchlist = async ({
     .where(and(eq(watchlists.id, watchlistId), eq(watchlists.userId, userId)))
     .returning();
 
+  if (result) {
+    await syncWatchlistToJellyfin(result.serverId, result.id);
+  }
   return result ?? null;
 };
 
@@ -510,6 +518,11 @@ export const deleteWatchlist = async ({
     .where(and(eq(watchlists.id, watchlistId), eq(watchlists.userId, userId)))
     .returning();
 
+  const deleted = result[0];
+  if (deleted?.jellyfinPlaylistId) {
+    await deleteJellyfinPlaylist(deleted.serverId, deleted.jellyfinPlaylistId);
+  }
+
   return result.length > 0;
 };
 
@@ -566,6 +579,7 @@ export const addItemToWatchlist = async ({
       })
       .returning();
 
+    await syncWatchlistToJellyfin(watchlist.serverId, watchlistId);
     return result;
   } catch {
     // Item already exists in watchlist (unique constraint)
@@ -604,6 +618,9 @@ export const removeItemFromWatchlist = async ({
     )
     .returning();
 
+  if (result.length > 0) {
+    await syncWatchlistToJellyfin(watchlist.serverId, watchlistId);
+  }
   return result.length > 0;
 };
 
@@ -641,6 +658,7 @@ export const reorderWatchlistItems = async ({
       );
   }
 
+  await syncWatchlistToJellyfin(watchlist.serverId, watchlistId);
   return true;
 };
 
@@ -775,6 +793,7 @@ export const replaceWatchlistItems = async ({
       .where(eq(watchlists.id, watchlistId));
   });
 
+  await syncWatchlistToJellyfin(watchlist.serverId, watchlistId);
   return { ok: true, replaced: valid.length, skippedInvalid: invalid };
 };
 

@@ -72,6 +72,14 @@ mock.module("@streamystats/database", () => ({
   db: fakeDb,
 }));
 
+// Playlist mirroring is covered by lib/jellyfin tests; keep it inert here so
+// watchlist-tool tests stay focused on schema and ownership rules.
+mock.module("@/lib/jellyfin/playlist-sync", () => ({
+  syncWatchlistToJellyfin: async () => {},
+  deleteJellyfinPlaylist: async () => {},
+  syncUserWatchlistsToJellyfin: async () => ({ synced: 0, failed: 0 }),
+}));
+
 const { dedupePreserveOrder, partitionWatchlistItemIds } = await import(
   "../../db/watchlists"
 );

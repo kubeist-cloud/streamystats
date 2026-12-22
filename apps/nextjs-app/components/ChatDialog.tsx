@@ -449,10 +449,10 @@ export function ChatDialog({
         <div className="flex-1 flex items-center justify-center p-6">
           <div className="text-center space-y-3">
             <AlertCircle className="h-12 w-12 mx-auto text-muted-foreground" />
-            <h3 className="font-semibold">AI Chat Not Configured</h3>
+            <h3 className="font-semibold">Gaylord isn't set up yet</h3>
             <p className="text-sm text-muted-foreground max-w-sm">
-              To use the AI assistant, configure a chat provider in Settings
-              &gt; AI Chat.
+              To use Gaylord, configure a chat provider in Settings &gt; AI
+              Chat.
             </p>
           </div>
         </div>
@@ -465,7 +465,7 @@ export function ChatDialog({
                   <Sparkles className="h-12 w-12 text-muted-foreground" />
                   <div className="space-y-2 text-center">
                     <h3 className="font-semibold">
-                      Ask me about your media library
+                      Ask Gaylord about your media library
                     </h3>
                     <p className="text-sm text-muted-foreground max-w-sm mx-auto text-center">
                       Try asking things like:
@@ -686,7 +686,7 @@ export function ChatDialog({
             <DrawerHeader className="px-4 py-3 border-b shrink-0">
               <DrawerTitle className="flex items-center gap-2">
                 <Sparkles className="h-5 w-5" />
-                AI Assistant
+                Gaylord
               </DrawerTitle>
             </DrawerHeader>
             <div className="flex-1 min-h-0 flex flex-col">{chatContent}</div>
@@ -698,7 +698,7 @@ export function ChatDialog({
             <DialogHeader className="px-4 py-3 border-b shrink-0">
               <DialogTitle className="flex items-center gap-2">
                 <Sparkles className="h-5 w-5" />
-                AI Assistant
+                Gaylord
               </DialogTitle>
             </DialogHeader>
             {chatContent}

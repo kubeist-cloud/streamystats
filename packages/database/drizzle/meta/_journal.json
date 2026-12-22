@@ -344,6 +344,13 @@
       "when": 1797777451735,
       "tag": "0048_premium_hairball",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797907154876,
+      "tag": "0049_wise_ultimo",
+      "breakpoints": true
     }
   ]
 }
