@@ -20,6 +20,7 @@ import {
   replaceWatchlistItems as replaceWatchlistItemsDb,
   updateWatchlist as updateWatchlistDb,
 } from "@/lib/db/watchlists";
+import { syncWatchlistToJellyfin } from "@/lib/jellyfin/playlist-sync";
 
 const ALLOWED_ITEM_TYPES = ["Movie", "Series", "Episode", "Season"] as const;
 const SORT_ORDERS = ["custom", "name", "dateAdded", "releaseDate"] as const;
@@ -272,6 +273,7 @@ export function createWatchlistTools({
               })),
             );
             added = valid.length;
+            await syncWatchlistToJellyfin(serverId, watchlist.id);
           }
         }
 
@@ -408,6 +410,7 @@ export function createWatchlistTools({
             .update(watchlists)
             .set({ updatedAt: new Date() })
             .where(eq(watchlists.id, watchlist.id));
+          await syncWatchlistToJellyfin(serverId, watchlist.id);
         }
 
         return {
@@ -468,6 +471,7 @@ export function createWatchlistTools({
             .update(watchlists)
             .set({ updatedAt: new Date() })
             .where(eq(watchlists.id, watchlist.id));
+          await syncWatchlistToJellyfin(serverId, watchlist.id);
         }
 
         return {
