@@ -2,7 +2,7 @@ import "server-only";
 
 import { db, items } from "@streamystats/database";
 import { type ToolSet, tool } from "ai";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   createSeerrClient,
@@ -36,7 +36,10 @@ async function findLibraryMatches(
       and(
         eq(items.serverId, serverId),
         inArray(items.type, ["Movie", "Series"]),
-        sql`(${items.providerIds}->>'Tmdb' = any(${tmdbIds}::text[]) or lower(${items.name}) = any(${titles}::text[]))`,
+        or(
+          inArray(sql`${items.providerIds}->>'Tmdb'`, tmdbIds),
+          inArray(sql`lower(${items.name})`, titles),
+        ),
       ),
     );
 }
