@@ -149,8 +149,8 @@ export function createSeerrTools({
           alreadyInLibrary,
           message:
             requestable.length > 0
-              ? `Found ${requestable.length} requestable result${requestable.length === 1 ? "" : "s"} for "${query}" (${alreadyInLibrary.length} already in the library${alreadyRequestedCount ? `, ${alreadyRequestedCount} already requested` : ""} — excluded). NEVER present titles listed in alreadyInLibrary as requestable.`
-              : `No requestable Seerr results for "${query}" — everything found is already in the library or already requested.`,
+              ? `Found ${requestable.length} requestable result${requestable.length === 1 ? "" : "s"} for "${query}" (${alreadyInLibrary.length} already in the library${alreadyRequestedCount ? `, ${alreadyRequestedCount} already requested` : ""} — excluded). NEVER present titles listed in alreadyInLibrary as requestable or with seerr:// links — link them with [Title](item://jellyfinItemId) instead and say they are already in the library.`
+              : `No requestable Seerr results for "${query}" — everything found is already in the library or already requested. If you mention the titles in alreadyInLibrary, link them with [Title](item://jellyfinItemId) and say they are already in the library.`,
         };
       },
     }),
