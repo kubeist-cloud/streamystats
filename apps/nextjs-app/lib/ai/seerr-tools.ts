@@ -1,12 +1,45 @@
 import "server-only";
 
+import { db, items } from "@streamystats/database";
 import { type ToolSet, tool } from "ai";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   createSeerrClient,
   type SeerrClientConfig,
+  type SeerrSearchResult,
   type SeerrUser,
 } from "@/lib/seerr/client";
+
+type LibraryMatch = {
+  id: string;
+  name: string;
+  tmdb: string | null;
+};
+
+/** Find which Seerr search results already exist in the Jellyfin library. */
+async function findLibraryMatches(
+  serverId: number,
+  results: SeerrSearchResult[],
+): Promise<LibraryMatch[]> {
+  if (results.length === 0) return [];
+  const tmdbIds = results.map((r) => String(r.tmdbId));
+  const titles = results.map((r) => r.title.toLowerCase());
+  return db
+    .select({
+      id: items.id,
+      name: items.name,
+      tmdb: sql<string | null>`${items.providerIds}->>'Tmdb'`,
+    })
+    .from(items)
+    .where(
+      and(
+        eq(items.serverId, serverId),
+        inArray(items.type, ["Movie", "Series"]),
+        sql`(${items.providerIds}->>'Tmdb' = any(${tmdbIds}::text[]) or lower(${items.name}) = any(${titles}::text[]))`,
+      ),
+    );
+}
 
 const seerrMediaTypeSchema = z
   .enum(["movie", "tv"])
@@ -39,7 +72,7 @@ export function createSeerrTools({
   const tools: ToolSet = {
     searchSeerrMedia: tool({
       description:
-        "Search Seerr (TMDB-backed request service) for movies and TV shows — including titles NOT in the local library. Use this when the user wants something new that may not be downloaded yet. Link results with [Title](seerr://movie/TMDB_ID) or [Title](seerr://tv/TMDB_ID).",
+        "Search Seerr (TMDB-backed request service) for movies and TV shows — including titles NOT in the local library. Use this when the user wants something new that may not be downloaded yet. Link results with [Title](seerr://movie/TMDB_ID) or [Title](seerr://tv/TMDB_ID). By default results only contain titles that can actually be requested — titles already in the library or already requested are excluded and listed in alreadyInLibrary instead.",
       inputSchema: z.object({
         query: z.string().describe("Search query (title, keywords)"),
         page: z
@@ -49,22 +82,75 @@ export function createSeerrTools({
           .optional()
           .default(1)
           .describe("Result page"),
+        onlyRequestable: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe(
+            "When true (default), excludes titles that are already in the Jellyfin library or already requested.",
+          ),
       }),
-      execute: async ({ query, page }) => {
+      execute: async ({ query, page, onlyRequestable }) => {
         const result = await client.searchMedia({ query, page });
         if (!result.ok) {
           return {
             results: [],
+            alreadyInLibrary: [],
             message: `Seerr search failed: ${result.error}`,
           };
         }
+
+        const matched = await findLibraryMatches(serverId, result.results);
+        const tmdbToItem = new Map(
+          matched.filter((m) => m.tmdb).map((m) => [m.tmdb as string, m.id]),
+        );
+        const nameToItem = new Map(
+          matched.map((m) => [m.name.toLowerCase(), m.id]),
+        );
+        const jellyfinIdFor = (r: SeerrSearchResult) =>
+          tmdbToItem.get(String(r.tmdbId)) ??
+          nameToItem.get(r.title.toLowerCase()) ??
+          null;
+        const isInLibrary = (r: SeerrSearchResult) =>
+          r.availabilityStatus === "available" ||
+          r.availabilityStatus === "partial" ||
+          jellyfinIdFor(r) !== null;
+        const isRequested = (r: SeerrSearchResult) =>
+          r.availabilityStatus === "pending" ||
+          r.availabilityStatus === "processing";
+
+        if (onlyRequestable === false) {
+          return {
+            results: result.results,
+            totalResults: result.totalResults,
+            alreadyInLibrary: result.results.filter(isInLibrary).map((r) => ({
+              title: r.title,
+              jellyfinItemId: jellyfinIdFor(r),
+            })),
+            message:
+              result.results.length > 0
+                ? `Found ${result.results.length} results on Seerr for "${query}"`
+                : `No Seerr results for "${query}"`,
+          };
+        }
+
+        const requestable = result.results.filter(
+          (r) => !isInLibrary(r) && !isRequested(r),
+        );
+        const alreadyInLibrary = result.results
+          .filter(isInLibrary)
+          .map((r) => ({ title: r.title, jellyfinItemId: jellyfinIdFor(r) }));
+        const alreadyRequestedCount = result.results.filter(
+          (r) => !isInLibrary(r) && isRequested(r),
+        ).length;
         return {
-          results: result.results,
+          results: requestable,
           totalResults: result.totalResults,
+          alreadyInLibrary,
           message:
-            result.results.length > 0
-              ? `Found ${result.results.length} results on Seerr for "${query}"`
-              : `No Seerr results for "${query}"`,
+            requestable.length > 0
+              ? `Found ${requestable.length} requestable result${requestable.length === 1 ? "" : "s"} for "${query}" (${alreadyInLibrary.length} already in the library${alreadyRequestedCount ? `, ${alreadyRequestedCount} already requested` : ""} — excluded). NEVER present titles listed in alreadyInLibrary as requestable.`
+              : `No requestable Seerr results for "${query}" — everything found is already in the library or already requested.`,
         };
       },
     }),
