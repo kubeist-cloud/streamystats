@@ -1,0 +1,59 @@
+# CI for the streamystats fork.
+#
+# test gates everything; the two image steps publish to
+# artifacts.kube.ist/oci-hosted/streamystats-{nextjs,job-server}.
+# Keep the registry host in `registry`, not in `repo` — the kaniko plugin
+# concatenates both.
+
+when:
+  - event: [push, pull_request, tag, manual]
+
+steps:
+  test:
+    image: docker.io/oven/bun:1.4.5
+    commands:
+      - bun install --frozen-lockfile
+      - bun run typecheck
+      - cd apps/nextjs-app && bun test lib/ai/ lib/seerr/ && cd ../job-server && bun test
+    when:
+      - event: [push, pull_request, tag, manual]
+
+  image-nextjs:
+    image: docker.io/woodpeckerci/plugin-kaniko:2.3.5
+    settings:
+      registry: artifacts.kube.ist
+      repo: oci-hosted/streamystats-nextjs
+      dockerfile: apps/nextjs-app/Dockerfile
+      context: .
+      mirrors: artifacts.kube.ist/dockerhub
+      single-snapshot: true
+      cleanup: true
+      tags: ["${CI_COMMIT_SHA:0:8}", "latest"]
+      username:
+        from_secret: ak_user
+      password:
+        from_secret: ak_token
+    when:
+      - event: push
+        branch: main
+      - event: tag
+
+  image-job-server:
+    image: docker.io/woodpeckerci/plugin-kaniko:2.3.5
+    settings:
+      registry: artifacts.kube.ist
+      repo: oci-hosted/streamystats-job-server
+      dockerfile: apps/job-server/Dockerfile
+      context: .
+      mirrors: artifacts.kube.ist/dockerhub
+      single-snapshot: true
+      cleanup: true
+      tags: ["${CI_COMMIT_SHA:0:8}", "latest"]
+      username:
+        from_secret: ak_user
+      password:
+        from_secret: ak_token
+    when:
+      - event: push
+        branch: main
+      - event: tag

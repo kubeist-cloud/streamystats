@@ -110,6 +110,8 @@ export async function createServer(
       apiKey: _apiKey,
       embeddingApiKey,
       chatApiKey,
+      authentikApiToken,
+      seerrApiKey,
       ...rest
     } = result.server;
 
@@ -118,9 +120,17 @@ export async function createServer(
       syncJobId: result.syncJobId,
       message: result.message,
       server: {
-        ...(rest as Omit<ServerPublic, "hasChatApiKey" | "hasEmbeddingApiKey">),
+        ...(rest as Omit<
+          ServerPublic,
+          | "hasChatApiKey"
+          | "hasEmbeddingApiKey"
+          | "hasAuthentikApiToken"
+          | "hasSeerrApiKey"
+        >),
         hasEmbeddingApiKey: Boolean(embeddingApiKey),
         hasChatApiKey: Boolean(chatApiKey),
+        hasAuthentikApiToken: Boolean(authentikApiToken),
+        hasSeerrApiKey: Boolean(seerrApiKey),
       },
     };
   } catch (error) {

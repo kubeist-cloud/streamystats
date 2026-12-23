@@ -9,7 +9,7 @@ import {
   users,
 } from "@streamystats/database";
 import type { Item } from "@streamystats/database/schema";
-import { tool } from "ai";
+import { type ToolSet, tool } from "ai";
 import {
   and,
   asc,
@@ -22,6 +22,8 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { isUnsupportedDimensionsParamError } from "@/lib/ai/embedding-errors";
+import { createSeerrTools } from "@/lib/ai/seerr-tools";
+import { createWatchlistTools } from "@/lib/ai/watchlist-tools";
 import { getItemEmbeddingComparison } from "@/lib/db/embedding-comparison";
 import { getHistoryByFilters } from "@/lib/db/history";
 import {
@@ -38,6 +40,7 @@ import {
   getUsers,
   getUserWatchStats,
 } from "@/lib/db/users";
+import type { SeerrClientConfig } from "@/lib/seerr/client";
 
 type EmbeddingProvider = "openai-compatible" | "ollama" | "gemini";
 
@@ -337,11 +340,13 @@ const limitTypeSchema = z.object({
     .describe("Filter by item type"),
 });
 
-export function createChatTools(
-  serverId: number,
-  userId: string,
-  isAdmin: boolean = false,
-) {
+interface LibraryToolContext {
+  serverId: number;
+  userId: string;
+  isAdmin: boolean;
+}
+
+function createLibraryTools({ serverId, userId, isAdmin }: LibraryToolContext) {
   return {
     getUserMostWatchedMovies: tool({
       description:
@@ -405,73 +410,6 @@ export function createChatTools(
               : startDate || endDate
                 ? "No series watched in that period"
                 : "No series watched yet",
-        };
-      },
-    }),
-
-    getPersonalizedRecommendations: tool({
-      description:
-        "Get personalized movie and series recommendations based on user's watch history using AI embeddings. Each recommendation includes a 'reason' field (e.g. 'Because you watched X and Y') and a 'basedOn' array with the watched items that led to this recommendation. Always use this data when presenting recommendations to explain what they're based on.",
-      inputSchema: limitTypeSchema,
-      execute: async ({ limit, type }: z.infer<typeof limitTypeSchema>) => {
-        const recommendations = await getSimilarStatistics({
-          serverId,
-          userId,
-          limit: limit * 2,
-        });
-
-        const filtered =
-          type === "all"
-            ? recommendations
-            : recommendations.filter((r) => r.item.type === type);
-
-        const enrichedRecs = filtered.slice(0, limit).map((r) => {
-          const recGenres = new Set(r.item.genres || []);
-          const basedOnItems = r.basedOn.slice(0, 3);
-
-          const sharedGenres = basedOnItems.flatMap((b) =>
-            (b.genres || []).filter((g) => recGenres.has(g)),
-          );
-          const uniqueSharedGenres = [...new Set(sharedGenres)];
-
-          let reason = "";
-          if (basedOnItems.length > 0) {
-            const baseNames = basedOnItems.map((b) => b.name);
-            if (basedOnItems.length === 1) {
-              reason = `Because you watched "${baseNames[0]}"`;
-            } else {
-              reason = `Because you watched "${baseNames
-                .slice(0, -1)
-                .join('", "')}" and "${baseNames[baseNames.length - 1]}"`;
-            }
-            if (uniqueSharedGenres.length > 0) {
-              reason += ` (shared: ${uniqueSharedGenres
-                .slice(0, 3)
-                .join(", ")})`;
-            }
-          } else {
-            reason = "Popular on this server";
-          }
-
-          return {
-            ...formatItem(r.item),
-            similarityPercent: Math.round(r.similarity * 100),
-            reason,
-            basedOn: basedOnItems.map((b) => ({
-              name: b.name,
-              type: b.type,
-              genres: b.genres?.slice(0, 3),
-            })),
-            sharedGenres: uniqueSharedGenres.slice(0, 5),
-          };
-        });
-
-        return {
-          recommendations: enrichedRecs,
-          message:
-            enrichedRecs.length > 0
-              ? `Found ${enrichedRecs.length} personalized recommendations with reasoning`
-              : "Unable to generate recommendations. Make sure embeddings are configured and you have watch history.",
         };
       },
     }),
@@ -865,171 +803,6 @@ export function createChatTools(
       },
     }),
 
-    getSharedRecommendations: tool({
-      description:
-        "Get movie/series recommendations that both the current user and another user would enjoy based on their overlapping watch history",
-      inputSchema: z.object({
-        otherUserName: z
-          .string()
-          .describe(
-            "Name of the other user to find shared recommendations with",
-          ),
-        limit: z
-          .number()
-          .optional()
-          .default(10)
-          .describe("Number of recommendations"),
-      }),
-      execute: async ({
-        otherUserName,
-        limit,
-      }: {
-        otherUserName: string;
-        limit: number;
-      }) => {
-        const otherUser = await db.query.users.findFirst({
-          where: and(
-            eq(users.serverId, serverId),
-            ilike(users.name, `%${otherUserName}%`),
-          ),
-        });
-
-        if (!otherUser) {
-          return {
-            recommendations: [],
-            message: `Could not find user "${otherUserName}"`,
-          };
-        }
-
-        const [currentUserRecs, otherUserRecs] = await Promise.all([
-          getSimilarStatistics({ serverId, userId, limit: 50 }),
-          getSimilarStatistics({
-            serverId,
-            userId: otherUser.id,
-            limit: 50,
-          }),
-        ]);
-
-        const currentUserRecIds = new Set(
-          currentUserRecs.map((r) => r.item.id),
-        );
-        const sharedRecs = otherUserRecs
-          .filter((r) => currentUserRecIds.has(r.item.id))
-          .slice(0, limit);
-
-        if (sharedRecs.length < limit) {
-          const currentUserWatched = await db
-            .select({ itemId: sessions.itemId })
-            .from(sessions)
-            .where(
-              and(eq(sessions.serverId, serverId), eq(sessions.userId, userId)),
-            )
-            .groupBy(sessions.itemId);
-
-          const otherUserWatched = await db
-            .select({ itemId: sessions.itemId })
-            .from(sessions)
-            .where(
-              and(
-                eq(sessions.serverId, serverId),
-                eq(sessions.userId, otherUser.id),
-              ),
-            )
-            .groupBy(sessions.itemId);
-
-          const currentWatchedIds = new Set(
-            currentUserWatched.map((w) => w.itemId),
-          );
-          const bothWatched = otherUserWatched
-            .filter((w) => w.itemId && currentWatchedIds.has(w.itemId))
-            .map((w) => w.itemId)
-            .filter(Boolean) as string[];
-
-          if (bothWatched.length > 0) {
-            const sharedGenres = await db
-              .select({ genres: items.genres })
-              .from(items)
-              .where(
-                and(
-                  inArray(items.id, bothWatched.slice(0, 20)),
-                  eq(items.serverId, serverId),
-                ),
-              );
-
-            const genreCounts = new Map<string, number>();
-            for (const item of sharedGenres) {
-              if (item.genres) {
-                for (const genre of item.genres) {
-                  genreCounts.set(genre, (genreCounts.get(genre) || 0) + 1);
-                }
-              }
-            }
-
-            const topGenres = [...genreCounts.entries()]
-              .sort((a, b) => b[1] - a[1])
-              .slice(0, 3)
-              .map(([genre]) => genre);
-
-            if (topGenres.length > 0) {
-              const existingIds = new Set([
-                ...sharedRecs.map((r) => r.item.id),
-                ...bothWatched,
-              ]);
-
-              const genreRecs = await db
-                .select()
-                .from(items)
-                .where(
-                  and(
-                    eq(items.serverId, serverId),
-                    inArray(items.type, ["Movie", "Series"]),
-                    sql`${items.genres} && ARRAY[${sql.join(
-                      topGenres.map((g) => sql`${g}`),
-                      sql`, `,
-                    )}]::text[]`,
-                  ),
-                )
-                .orderBy(desc(items.communityRating))
-                .limit(limit - sharedRecs.length + 10);
-
-              const additionalRecs = genreRecs
-                .filter((item) => !existingIds.has(item.id))
-                .slice(0, limit - sharedRecs.length);
-
-              return {
-                recommendations: [
-                  ...sharedRecs.map((r) => ({
-                    ...formatItem(r.item),
-                    sharedMatch: true,
-                  })),
-                  ...additionalRecs.map((item) => ({
-                    ...formatItem(item),
-                    sharedMatch: false,
-                    basedOnSharedGenres: topGenres,
-                  })),
-                ],
-                otherUser: otherUser.name,
-                sharedGenres: topGenres,
-                message: `Found recommendations for you and ${otherUser.name}`,
-              };
-            }
-          }
-        }
-
-        return {
-          recommendations: sharedRecs.map((r) => ({
-            ...formatItem(r.item),
-            similarity: Math.round(r.similarity * 100),
-          })),
-          otherUser: otherUser.name,
-          message:
-            sharedRecs.length > 0
-              ? `Found ${sharedRecs.length} shared recommendations for you and ${otherUser.name}`
-              : "No strong shared recommendations found. Try watching more content together!",
-        };
-      },
-    }),
-
     getLibraries: tool({
       description: "Get list of media libraries on the server",
       inputSchema: z.object({}),
@@ -1046,92 +819,6 @@ export function createChatTools(
             type: l.type,
           })),
           message: `Found ${libs.length} libraries`,
-        };
-      },
-    }),
-
-    getSimilarToItem: tool({
-      description:
-        "Get items similar to a specific movie or series. Returns a 'sourceItem' showing what the search was based on, and similar items with a 'reason' field explaining the connection. Use when user asks 'what should I watch after X' or 'find movies like X'. Always mention the sourceItem when presenting results.",
-      inputSchema: z.object({
-        itemName: z
-          .string()
-          .describe("Name of the movie or series to find similar items for"),
-        limit: z
-          .number()
-          .optional()
-          .default(10)
-          .describe("Number of similar items to return"),
-      }),
-      execute: async ({
-        itemName,
-        limit,
-      }: {
-        itemName: string;
-        limit: number;
-      }) => {
-        const foundItems = await db
-          .select()
-          .from(items)
-          .where(
-            and(
-              eq(items.serverId, serverId),
-              ilike(items.name, `%${itemName}%`),
-              inArray(items.type, ["Movie", "Series"]),
-            ),
-          )
-          .orderBy(desc(items.communityRating))
-          .limit(1);
-
-        if (foundItems.length === 0) {
-          return {
-            similar: [],
-            message: `Could not find "${itemName}" in the library`,
-          };
-        }
-
-        const sourceItem = foundItems[0];
-        const similarItems = await getSimilarItemsForItem(
-          serverId,
-          sourceItem.id,
-          limit,
-        );
-
-        const enrichedSimilar = similarItems.map((r) => {
-          const sourceGenres = new Set(sourceItem.genres || []);
-          const recGenres = r.item.genres || [];
-          const sharedGenres = recGenres.filter((g) => sourceGenres.has(g));
-
-          let reason = `Similar to "${sourceItem.name}"`;
-          if (sharedGenres.length > 0) {
-            reason += ` - both are ${sharedGenres.slice(0, 3).join(", ")} ${
-              r.item.type === "Movie" ? "movies" : "series"
-            }`;
-          }
-          if (sourceItem.productionYear && r.item.productionYear) {
-            const yearDiff = Math.abs(
-              sourceItem.productionYear - r.item.productionYear,
-            );
-            if (yearDiff <= 5) {
-              reason += `, from the same era (${r.item.productionYear})`;
-            }
-          }
-
-          return {
-            ...formatItem(r.item),
-            similarityPercent: Math.round(r.similarity * 100),
-            reason,
-            sharedGenres,
-          };
-        });
-
-        return {
-          sourceItem: formatItem(sourceItem),
-          similar: enrichedSimilar,
-          message:
-            enrichedSimilar.length > 0
-              ? `Found ${enrichedSimilar.length} items similar to "${sourceItem.name}"`
-              : `No similar items found for "${sourceItem.name}". Embeddings may not be configured.`,
         };
       },
     }),
@@ -1364,4 +1051,423 @@ export function createChatTools(
   };
 }
 
-export type ChatTools = ReturnType<typeof createChatTools>;
+function createRecommendationTools({
+  serverId,
+  userId,
+}: {
+  serverId: number;
+  userId: string;
+}) {
+  return {
+    getPersonalizedRecommendations: tool({
+      description:
+        "Get personalized movie and series recommendations based on user's watch history using AI embeddings. Each recommendation includes a 'reason' field (e.g. 'Because you watched X and Y') and a 'basedOn' array with the watched items that led to this recommendation. Always use this data when presenting recommendations to explain what they're based on.",
+      inputSchema: limitTypeSchema,
+      execute: async ({ limit, type }: z.infer<typeof limitTypeSchema>) => {
+        const recommendations = await getSimilarStatistics({
+          serverId,
+          userId,
+          // Filtered requests over-fetch so one type can't crowd out another.
+          limit: type === "all" ? limit * 2 : Math.max(limit * 4, 40),
+        });
+
+        const filtered =
+          type === "all"
+            ? recommendations
+            : recommendations.filter((r) => r.item.type === type);
+
+        const enrichedRecs = filtered.slice(0, limit).map((r) => {
+          const recGenres = new Set(r.item.genres || []);
+          const basedOnItems = r.basedOn.slice(0, 3);
+
+          const sharedGenres = basedOnItems.flatMap((b) =>
+            (b.genres || []).filter((g) => recGenres.has(g)),
+          );
+          const uniqueSharedGenres = [...new Set(sharedGenres)];
+
+          let reason = "";
+          if (basedOnItems.length > 0) {
+            const baseNames = basedOnItems.map((b) => b.name);
+            if (basedOnItems.length === 1) {
+              reason = `Because you watched "${baseNames[0]}"`;
+            } else {
+              reason = `Because you watched "${baseNames
+                .slice(0, -1)
+                .join('", "')}" and "${baseNames[baseNames.length - 1]}"`;
+            }
+            if (uniqueSharedGenres.length > 0) {
+              reason += ` (shared: ${uniqueSharedGenres
+                .slice(0, 3)
+                .join(", ")})`;
+            }
+          } else {
+            reason = "Popular on this server";
+          }
+
+          return {
+            ...formatItem(r.item),
+            similarityPercent: Math.round(r.similarity * 100),
+            reason,
+            basedOn: basedOnItems.map((b) => ({
+              name: b.name,
+              type: b.type,
+              genres: b.genres?.slice(0, 3),
+            })),
+            sharedGenres: uniqueSharedGenres.slice(0, 5),
+          };
+        });
+
+        return {
+          recommendations: enrichedRecs,
+          message:
+            enrichedRecs.length > 0
+              ? `Found ${enrichedRecs.length} personalized recommendations with reasoning`
+              : "No unwatched library recommendations matched directly from watch history. Use getMostWatchedItems or getWatchHistory to understand the user's taste, then recommend library items or search for requestable titles.",
+        };
+      },
+    }),
+    getSharedRecommendations: tool({
+      description:
+        "Get movie/series recommendations that both the current user and another user would enjoy based on their overlapping watch history",
+      inputSchema: z.object({
+        otherUserName: z
+          .string()
+          .describe(
+            "Name of the other user to find shared recommendations with",
+          ),
+        limit: z
+          .number()
+          .optional()
+          .default(10)
+          .describe("Number of recommendations"),
+      }),
+      execute: async ({
+        otherUserName,
+        limit,
+      }: {
+        otherUserName: string;
+        limit: number;
+      }) => {
+        const otherUser = await db.query.users.findFirst({
+          where: and(
+            eq(users.serverId, serverId),
+            ilike(users.name, `%${otherUserName}%`),
+          ),
+        });
+
+        if (!otherUser) {
+          return {
+            recommendations: [],
+            message: `Could not find user "${otherUserName}"`,
+          };
+        }
+
+        const [currentUserRecs, otherUserRecs] = await Promise.all([
+          getSimilarStatistics({ serverId, userId, limit: 50 }),
+          getSimilarStatistics({
+            serverId,
+            userId: otherUser.id,
+            limit: 50,
+          }),
+        ]);
+
+        const currentUserRecIds = new Set(
+          currentUserRecs.map((r) => r.item.id),
+        );
+        const sharedRecs = otherUserRecs
+          .filter((r) => currentUserRecIds.has(r.item.id))
+          .slice(0, limit);
+
+        if (sharedRecs.length < limit) {
+          const currentUserWatched = await db
+            .select({ itemId: sessions.itemId })
+            .from(sessions)
+            .where(
+              and(eq(sessions.serverId, serverId), eq(sessions.userId, userId)),
+            )
+            .groupBy(sessions.itemId);
+
+          const otherUserWatched = await db
+            .select({ itemId: sessions.itemId })
+            .from(sessions)
+            .where(
+              and(
+                eq(sessions.serverId, serverId),
+                eq(sessions.userId, otherUser.id),
+              ),
+            )
+            .groupBy(sessions.itemId);
+
+          const currentWatchedIds = new Set(
+            currentUserWatched.map((w) => w.itemId),
+          );
+          const bothWatched = otherUserWatched
+            .filter((w) => w.itemId && currentWatchedIds.has(w.itemId))
+            .map((w) => w.itemId)
+            .filter(Boolean) as string[];
+
+          if (bothWatched.length > 0) {
+            const sharedGenres = await db
+              .select({ genres: items.genres })
+              .from(items)
+              .where(
+                and(
+                  inArray(items.id, bothWatched.slice(0, 20)),
+                  eq(items.serverId, serverId),
+                ),
+              );
+
+            const genreCounts = new Map<string, number>();
+            for (const item of sharedGenres) {
+              if (item.genres) {
+                for (const genre of item.genres) {
+                  genreCounts.set(genre, (genreCounts.get(genre) || 0) + 1);
+                }
+              }
+            }
+
+            const topGenres = [...genreCounts.entries()]
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 3)
+              .map(([genre]) => genre);
+
+            if (topGenres.length > 0) {
+              const existingIds = new Set([
+                ...sharedRecs.map((r) => r.item.id),
+                ...bothWatched,
+              ]);
+
+              const genreRecs = await db
+                .select()
+                .from(items)
+                .where(
+                  and(
+                    eq(items.serverId, serverId),
+                    inArray(items.type, ["Movie", "Series"]),
+                    sql`${items.genres} && ARRAY[${sql.join(
+                      topGenres.map((g) => sql`${g}`),
+                      sql`, `,
+                    )}]::text[]`,
+                  ),
+                )
+                .orderBy(desc(items.communityRating))
+                .limit(limit - sharedRecs.length + 10);
+
+              const additionalRecs = genreRecs
+                .filter((item) => !existingIds.has(item.id))
+                .slice(0, limit - sharedRecs.length);
+
+              return {
+                recommendations: [
+                  ...sharedRecs.map((r) => ({
+                    ...formatItem(r.item),
+                    sharedMatch: true,
+                  })),
+                  ...additionalRecs.map((item) => ({
+                    ...formatItem(item),
+                    sharedMatch: false,
+                    basedOnSharedGenres: topGenres,
+                  })),
+                ],
+                otherUser: otherUser.name,
+                sharedGenres: topGenres,
+                message: `Found recommendations for you and ${otherUser.name}`,
+              };
+            }
+          }
+        }
+
+        return {
+          recommendations: sharedRecs.map((r) => ({
+            ...formatItem(r.item),
+            similarity: Math.round(r.similarity * 100),
+          })),
+          otherUser: otherUser.name,
+          message:
+            sharedRecs.length > 0
+              ? `Found ${sharedRecs.length} shared recommendations for you and ${otherUser.name}`
+              : "No strong shared recommendations found. Try watching more content together!",
+        };
+      },
+    }),
+    getSimilarToItem: tool({
+      description:
+        "Get items similar to a specific movie or series. Returns a 'sourceItem' showing what the search was based on, and similar items with a 'reason' field explaining the connection. Use when user asks 'what should I watch after X' or 'find movies like X'. Always mention the sourceItem when presenting results.",
+      inputSchema: z.object({
+        itemName: z
+          .string()
+          .describe("Name of the movie or series to find similar items for"),
+        limit: z
+          .number()
+          .optional()
+          .default(10)
+          .describe("Number of similar items to return"),
+      }),
+      execute: async ({
+        itemName,
+        limit,
+      }: {
+        itemName: string;
+        limit: number;
+      }) => {
+        const foundItems = await db
+          .select()
+          .from(items)
+          .where(
+            and(
+              eq(items.serverId, serverId),
+              ilike(items.name, `%${itemName}%`),
+              inArray(items.type, ["Movie", "Series"]),
+            ),
+          )
+          .orderBy(desc(items.communityRating))
+          .limit(1);
+
+        if (foundItems.length === 0) {
+          return {
+            similar: [],
+            message: `Could not find "${itemName}" in the library`,
+          };
+        }
+
+        const sourceItem = foundItems[0];
+        const similarItems = await getSimilarItemsForItem(
+          serverId,
+          sourceItem.id,
+          limit,
+        );
+
+        const enrichedSimilar = similarItems.map((r) => {
+          const sourceGenres = new Set(sourceItem.genres || []);
+          const recGenres = r.item.genres || [];
+          const sharedGenres = recGenres.filter((g) => sourceGenres.has(g));
+
+          let reason = `Similar to "${sourceItem.name}"`;
+          if (sharedGenres.length > 0) {
+            reason += ` - both are ${sharedGenres.slice(0, 3).join(", ")} ${
+              r.item.type === "Movie" ? "movies" : "series"
+            }`;
+          }
+          if (sourceItem.productionYear && r.item.productionYear) {
+            const yearDiff = Math.abs(
+              sourceItem.productionYear - r.item.productionYear,
+            );
+            if (yearDiff <= 5) {
+              reason += `, from the same era (${r.item.productionYear})`;
+            }
+          }
+
+          return {
+            ...formatItem(r.item),
+            similarityPercent: Math.round(r.similarity * 100),
+            reason,
+            sharedGenres,
+          };
+        });
+
+        return {
+          sourceItem: formatItem(sourceItem),
+          similar: enrichedSimilar,
+          message:
+            enrichedSimilar.length > 0
+              ? `Found ${enrichedSimilar.length} items similar to "${sourceItem.name}"`
+              : `No similar items found for "${sourceItem.name}". Embeddings may not be configured.`,
+        };
+      },
+    }),
+  };
+}
+
+export type ToolGroup =
+  | "library"
+  | "recommendations"
+  | "watchlists"
+  | "seerr_search"
+  | "seerr_request";
+
+export const DEFAULT_TOOL_GROUPS: ToolGroup[] = [
+  "library",
+  "recommendations",
+  "watchlists",
+  "seerr_search",
+  "seerr_request",
+];
+
+export interface AgentToolsOptions {
+  serverId: number;
+  userId: string;
+  userName?: string | null;
+  isAdmin?: boolean;
+  /** Restrict which tool groups the agent may use; defaults to all. */
+  allowedToolGroups?: ToolGroup[];
+  /** Set when tools run inside an AI scheduled task for provenance. */
+  aiTaskId?: number | null;
+  /** Seerr integration config; required for seerr_* groups to activate. */
+  seerrConfig?: SeerrClientConfig | null;
+  /** Cap on Seerr request tool invocations per agent run. */
+  maxSeerrRequests?: number;
+}
+
+export function createAgentTools({
+  serverId,
+  userId,
+  userName,
+  isAdmin = false,
+  allowedToolGroups,
+  aiTaskId,
+  seerrConfig,
+  maxSeerrRequests,
+}: AgentToolsOptions) {
+  const groups = new Set<ToolGroup>(allowedToolGroups ?? DEFAULT_TOOL_GROUPS);
+
+  let tools: ToolSet = {};
+  if (groups.has("library")) {
+    tools = { ...tools, ...createLibraryTools({ serverId, userId, isAdmin }) };
+  }
+  if (groups.has("recommendations")) {
+    tools = { ...tools, ...createRecommendationTools({ serverId, userId }) };
+  }
+  if (groups.has("watchlists")) {
+    tools = {
+      ...tools,
+      ...createWatchlistTools({ serverId, userId, aiTaskId }),
+    };
+  }
+  if (
+    seerrConfig &&
+    (groups.has("seerr_search") || groups.has("seerr_request"))
+  ) {
+    tools = {
+      ...tools,
+      ...createSeerrTools({
+        serverId,
+        userId,
+        userName,
+        seerrConfig,
+        allowRequests: groups.has("seerr_request"),
+        maxRequests: maxSeerrRequests,
+      }),
+    };
+  }
+  return tools;
+}
+
+/**
+ * Backwards-compatible chat tools: library + recommendation tools only.
+ * The chat route should prefer createAgentTools directly so watchlist and
+ * Seerr groups can be toggled per-context.
+ */
+export function createChatTools(
+  serverId: number,
+  userId: string,
+  isAdmin: boolean = false,
+) {
+  return createAgentTools({
+    serverId,
+    userId,
+    isAdmin,
+    allowedToolGroups: ["library", "recommendations"],
+  });
+}
+
+export type ChatTools = ReturnType<typeof createAgentTools>;

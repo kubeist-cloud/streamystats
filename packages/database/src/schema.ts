@@ -11,10 +11,12 @@ import {
   doublePrecision,
   index,
   unique,
+  uniqueIndex,
   customType,
   primaryKey,
   foreignKey,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 // Custom vector type that supports variable dimensions
 // This allows storing embeddings of any size without hardcoding dimensions
@@ -135,10 +137,28 @@ export const servers = pgTable(
 
     // AI Chat configuration (separate from embedding AI)
     // Supports OpenAI-compatible, Anthropic, Ollama, and Google Gemini.
+    // Legacy single-provider config; superseded by the ai_providers table.
     chatProvider: text("chat_provider"), // "openai-compatible" | "ollama" | "anthropic" | "gemini"
     chatBaseUrl: text("chat_base_url"),
     chatApiKey: text("chat_api_key"),
     chatModel: text("chat_model"),
+
+    // authentik SSO integration - syncs group memberships used to route
+    // users to different AI providers
+    authentikUrl: text("authentik_url"),
+    authentikApiToken: text("authentik_api_token"),
+    authentikSyncEnabled: boolean("authentik_sync_enabled")
+      .notNull()
+      .default(false),
+    authentikLastSyncedAt: timestamp("authentik_last_synced_at", {
+      withTimezone: true,
+    }),
+
+    // Seerr (Jellyseerr/Overseerr) request integration
+    seerrUrl: text("seerr_url"),
+    seerrInternalUrl: text("seerr_internal_url"),
+    seerrApiKey: text("seerr_api_key"),
+    seerrEnabled: boolean("seerr_enabled").notNull().default(false),
 
     // Sync status tracking
     syncStatus: text("sync_status").notNull().default("pending"), // pending, syncing, completed, failed
@@ -947,6 +967,16 @@ export const watchlists = pgTable(
     isPromoted: boolean("is_promoted").notNull().default(false), // Admin-only: visible on all users' home screens in external clients
     allowedItemType: text("allowed_item_type"), // If set, only items of this type can be added (Movie, Series, Episode, etc.)
     defaultSortOrder: text("default_sort_order").notNull().default("custom"), // custom, name, dateAdded, releaseDate
+    // Provenance: "manual" lists are user-created; AI task runs can also
+    // generate lists, tracked via aiTaskId/aiGeneratedAt.
+    source: text("source").notNull().default("manual"), // manual, ai_task
+    aiTaskId: integer("ai_task_id").references(() => aiScheduledTasks.id, {
+      onDelete: "set null",
+    }),
+    aiGeneratedAt: timestamp("ai_generated_at", { withTimezone: true }),
+    // Jellyfin-native playlist mirroring this watchlist, kept in sync on
+    // every mutation. Null until the first successful sync.
+    jellyfinPlaylistId: text("jellyfin_playlist_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 
@@ -1016,6 +1046,202 @@ export const itemLibraries = pgTable(
   ]
 );
 
+// AI providers table - named chat/LLM providers per server.
+// Users are routed to a provider via ai_provider_group_rules (authentik
+// groups) or the per-server default; the legacy servers.chat_* columns act
+// as a final fallback for servers without any provider rows.
+export const aiProviders = pgTable(
+  "ai_providers",
+  {
+    id: serial("id").primaryKey(),
+    serverId: integer("server_id")
+      .notNull()
+      .references(() => servers.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    slug: text("slug").notNull(),
+    provider: text("provider").notNull(), // "openai-compatible" | "ollama" | "anthropic" | "gemini"
+    baseUrl: text("base_url"),
+    apiKey: text("api_key"),
+    model: text("model").notNull(),
+    isDefault: boolean("is_default").notNull().default(false),
+    enabled: boolean("enabled").notNull().default(true),
+    maxTokens: integer("max_tokens"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("ai_providers_server_slug_unique").on(table.serverId, table.slug),
+    // At most one default provider per server
+    uniqueIndex("ai_providers_server_default_unique")
+      .on(table.serverId)
+      .where(sql`${table.isDefault} = true`),
+    index("ai_providers_server_id_idx").on(table.serverId),
+  ]
+);
+
+// Maps external identity groups (authentik) to AI providers, priority ordered
+export const aiProviderGroupRules = pgTable(
+  "ai_provider_group_rules",
+  {
+    id: serial("id").primaryKey(),
+    serverId: integer("server_id")
+      .notNull()
+      .references(() => servers.id, { onDelete: "cascade" }),
+    groupName: text("group_name").notNull(),
+    aiProviderId: integer("ai_provider_id")
+      .notNull()
+      .references(() => aiProviders.id, { onDelete: "cascade" }),
+    priority: integer("priority").notNull().default(100),
+    enabled: boolean("enabled").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("ai_provider_group_rules_server_group_unique").on(
+      table.serverId,
+      table.groupName
+    ),
+    index("ai_provider_group_rules_server_priority_idx").on(
+      table.serverId,
+      table.priority
+    ),
+  ]
+);
+
+// External group memberships per Jellyfin user, synced from authentik
+export const userExternalGroups = pgTable(
+  "user_external_groups",
+  {
+    id: serial("id").primaryKey(),
+    serverId: integer("server_id")
+      .notNull()
+      .references(() => servers.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(), // Jellyfin user ID
+    source: text("source").notNull().default("authentik"),
+    groupName: text("group_name").notNull(),
+    syncedAt: timestamp("synced_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique("user_external_groups_unique").on(
+      table.serverId,
+      table.userId,
+      table.source,
+      table.groupName
+    ),
+    index("user_external_groups_server_user_idx").on(
+      table.serverId,
+      table.userId
+    ),
+    index("user_external_groups_server_group_idx").on(
+      table.serverId,
+      table.groupName
+    ),
+  ]
+);
+
+// Scheduled AI tasks - recurring prompts run per targeted user
+export const aiScheduledTasks = pgTable(
+  "ai_scheduled_tasks",
+  {
+    id: serial("id").primaryKey(),
+    serverId: integer("server_id")
+      .notNull()
+      .references(() => servers.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description"),
+    prompt: text("prompt").notNull(),
+    cronExpression: text("cron_expression").notNull(),
+    timezone: text("timezone"),
+    enabled: boolean("enabled").notNull().default(true),
+    // "all_users" | "authentik_group" | "specific_users"
+    targetType: text("target_type").notNull().default("all_users"),
+    targetGroupName: text("target_group_name"),
+    targetUserIds: text("target_user_ids").array().default([]),
+    optInByDefault: boolean("opt_in_by_default").notNull().default(true),
+    allowedToolGroups: text("allowed_tool_groups")
+      .array()
+      .notNull()
+      .default(sql`'{"library","recommendations","watchlists"}'::text[]`),
+    aiProviderOverrideId: integer("ai_provider_override_id").references(
+      () => aiProviders.id,
+      { onDelete: "set null" }
+    ),
+    maxSteps: integer("max_steps").notNull().default(8),
+    maxSeerrRequests: integer("max_seerr_requests").notNull().default(3),
+    lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+    createdByUserId: text("created_by_user_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("ai_scheduled_tasks_server_id_idx").on(table.serverId),
+  ]
+);
+
+// Per-user opt-in/out and custom notes for a scheduled AI task
+export const aiTaskUserPreferences = pgTable(
+  "ai_task_user_preferences",
+  {
+    id: serial("id").primaryKey(),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => aiScheduledTasks.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(), // Jellyfin user ID
+    optedIn: boolean("opted_in").notNull(),
+    customPromptNote: text("custom_prompt_note"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique("ai_task_user_preferences_task_user_unique").on(
+      table.taskId,
+      table.userId
+    ),
+  ]
+);
+
+// Run log for scheduled AI tasks - one row per task execution per user
+export const aiTaskRuns = pgTable(
+  "ai_task_runs",
+  {
+    id: serial("id").primaryKey(),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => aiScheduledTasks.id, { onDelete: "cascade" }),
+    serverId: integer("server_id")
+      .notNull()
+      .references(() => servers.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(), // Jellyfin user ID
+    aiProviderId: integer("ai_provider_id").references(() => aiProviders.id, {
+      onDelete: "set null",
+    }),
+    trigger: text("trigger").notNull().default("scheduled"), // scheduled, manual
+    status: text("status").notNull().default("pending"), // pending, running, completed, failed, skipped
+    summaryText: text("summary_text"),
+    toolCallsLog: jsonb("tool_calls_log").$type<
+      Array<{ tool: string; args: unknown; ok: boolean }>
+    >(),
+    errorMessage: text("error_message"),
+    promptTokens: integer("prompt_tokens"),
+    completionTokens: integer("completion_tokens"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("ai_task_runs_task_created_idx").on(table.taskId, table.createdAt),
+    index("ai_task_runs_server_user_created_idx").on(
+      table.serverId,
+      table.userId,
+      table.createdAt
+    ),
+    index("ai_task_runs_status_idx").on(table.status),
+  ]
+);
+
 // Define relationships
 export const serversRelations = relations(servers, ({ many }) => ({
   libraries: many(libraries),
@@ -1030,6 +1256,86 @@ export const serversRelations = relations(servers, ({ many }) => ({
   people: many(people),
   itemPeople: many(itemPeople),
   jobConfigurations: many(serverJobConfigurations),
+  aiProviders: many(aiProviders),
+  aiProviderGroupRules: many(aiProviderGroupRules),
+  userExternalGroups: many(userExternalGroups),
+  aiScheduledTasks: many(aiScheduledTasks),
+  aiTaskRuns: many(aiTaskRuns),
+}));
+
+export const aiProvidersRelations = relations(aiProviders, ({ one, many }) => ({
+  server: one(servers, {
+    fields: [aiProviders.serverId],
+    references: [servers.id],
+  }),
+  groupRules: many(aiProviderGroupRules),
+  taskRuns: many(aiTaskRuns),
+}));
+
+export const aiProviderGroupRulesRelations = relations(
+  aiProviderGroupRules,
+  ({ one }) => ({
+    server: one(servers, {
+      fields: [aiProviderGroupRules.serverId],
+      references: [servers.id],
+    }),
+    aiProvider: one(aiProviders, {
+      fields: [aiProviderGroupRules.aiProviderId],
+      references: [aiProviders.id],
+    }),
+  })
+);
+
+export const userExternalGroupsRelations = relations(
+  userExternalGroups,
+  ({ one }) => ({
+    server: one(servers, {
+      fields: [userExternalGroups.serverId],
+      references: [servers.id],
+    }),
+  })
+);
+
+export const aiScheduledTasksRelations = relations(
+  aiScheduledTasks,
+  ({ one, many }) => ({
+    server: one(servers, {
+      fields: [aiScheduledTasks.serverId],
+      references: [servers.id],
+    }),
+    aiProviderOverride: one(aiProviders, {
+      fields: [aiScheduledTasks.aiProviderOverrideId],
+      references: [aiProviders.id],
+    }),
+    userPreferences: many(aiTaskUserPreferences),
+    runs: many(aiTaskRuns),
+    watchlists: many(watchlists),
+  })
+);
+
+export const aiTaskUserPreferencesRelations = relations(
+  aiTaskUserPreferences,
+  ({ one }) => ({
+    task: one(aiScheduledTasks, {
+      fields: [aiTaskUserPreferences.taskId],
+      references: [aiScheduledTasks.id],
+    }),
+  })
+);
+
+export const aiTaskRunsRelations = relations(aiTaskRuns, ({ one }) => ({
+  task: one(aiScheduledTasks, {
+    fields: [aiTaskRuns.taskId],
+    references: [aiScheduledTasks.id],
+  }),
+  server: one(servers, {
+    fields: [aiTaskRuns.serverId],
+    references: [servers.id],
+  }),
+  aiProvider: one(aiProviders, {
+    fields: [aiTaskRuns.aiProviderId],
+    references: [aiProviders.id],
+  }),
 }));
 
 export const serverJobConfigurationsRelations = relations(
@@ -1166,6 +1472,10 @@ export const watchlistsRelations = relations(watchlists, ({ one, many }) => ({
     fields: [watchlists.serverId],
     references: [servers.id],
   }),
+  aiTask: one(aiScheduledTasks, {
+    fields: [watchlists.aiTaskId],
+    references: [aiScheduledTasks.id],
+  }),
   items: many(watchlistItems),
 }));
 
@@ -1257,3 +1567,22 @@ export type NewPerson = typeof people.$inferInsert;
 
 export type ItemPerson = typeof itemPeople.$inferSelect;
 export type NewItemPerson = typeof itemPeople.$inferInsert;
+
+export type AiProvider = typeof aiProviders.$inferSelect;
+export type NewAiProvider = typeof aiProviders.$inferInsert;
+
+export type AiProviderGroupRule = typeof aiProviderGroupRules.$inferSelect;
+export type NewAiProviderGroupRule = typeof aiProviderGroupRules.$inferInsert;
+
+export type UserExternalGroup = typeof userExternalGroups.$inferSelect;
+export type NewUserExternalGroup = typeof userExternalGroups.$inferInsert;
+
+export type AiScheduledTask = typeof aiScheduledTasks.$inferSelect;
+export type NewAiScheduledTask = typeof aiScheduledTasks.$inferInsert;
+
+export type AiTaskUserPreference = typeof aiTaskUserPreferences.$inferSelect;
+export type NewAiTaskUserPreference =
+  typeof aiTaskUserPreferences.$inferInsert;
+
+export type AiTaskRun = typeof aiTaskRuns.$inferSelect;
+export type NewAiTaskRun = typeof aiTaskRuns.$inferInsert;

@@ -9,7 +9,21 @@ import {
   watchlistItems,
   watchlists,
 } from "@streamystats/database";
-import { and, asc, count, desc, eq, or, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
+import {
+  deleteJellyfinPlaylist,
+  syncWatchlistToJellyfin,
+} from "@/lib/jellyfin/playlist-sync";
 import { type ItemSummary, itemSummaryColumns } from "./row-columns";
 
 export type SortOrder = "custom" | "name" | "dateAdded" | "releaseDate";
@@ -393,6 +407,7 @@ export const createWatchlist = async (
   data: Omit<NewWatchlist, "createdAt" | "updatedAt">,
 ): Promise<Watchlist> => {
   const [result] = await db.insert(watchlists).values(data).returning();
+  await syncWatchlistToJellyfin(result.serverId, result.id);
   return result;
 };
 
@@ -424,6 +439,9 @@ export const updateWatchlist = async ({
     .where(and(eq(watchlists.id, watchlistId), eq(watchlists.userId, userId)))
     .returning();
 
+  if (result) {
+    await syncWatchlistToJellyfin(result.serverId, result.id);
+  }
   return result ?? null;
 };
 
@@ -500,6 +518,11 @@ export const deleteWatchlist = async ({
     .where(and(eq(watchlists.id, watchlistId), eq(watchlists.userId, userId)))
     .returning();
 
+  const deleted = result[0];
+  if (deleted?.jellyfinPlaylistId) {
+    await deleteJellyfinPlaylist(deleted.serverId, deleted.jellyfinPlaylistId);
+  }
+
   return result.length > 0;
 };
 
@@ -556,6 +579,7 @@ export const addItemToWatchlist = async ({
       })
       .returning();
 
+    await syncWatchlistToJellyfin(watchlist.serverId, watchlistId);
     return result;
   } catch {
     // Item already exists in watchlist (unique constraint)
@@ -594,6 +618,9 @@ export const removeItemFromWatchlist = async ({
     )
     .returning();
 
+  if (result.length > 0) {
+    await syncWatchlistToJellyfin(watchlist.serverId, watchlistId);
+  }
   return result.length > 0;
 };
 
@@ -631,7 +658,143 @@ export const reorderWatchlistItems = async ({
       );
   }
 
+  await syncWatchlistToJellyfin(watchlist.serverId, watchlistId);
   return true;
+};
+
+/**
+ * Deduplicate IDs preserving first-seen order; trims and drops empty values.
+ */
+export const dedupePreserveOrder = (ids: string[]): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of ids) {
+    const id = raw.trim();
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  return result;
+};
+
+/**
+ * Partition candidate item IDs into ones valid for a watchlist (they exist in
+ * `items` for the watchlist's server and satisfy `allowedItemType` when set)
+ * and invalid ones. Pure — callers run the items query themselves.
+ */
+export const partitionWatchlistItemIds = <
+  T extends { id: string; type: string | null },
+>({
+  candidateIds,
+  fetchedItems,
+  allowedItemType,
+}: {
+  candidateIds: string[];
+  fetchedItems: T[];
+  allowedItemType?: string | null;
+}): { valid: string[]; invalid: string[] } => {
+  const fetchedById = new Map(fetchedItems.map((item) => [item.id, item]));
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  for (const id of candidateIds) {
+    const item = fetchedById.get(id);
+    if (!item || (allowedItemType && item.type !== allowedItemType)) {
+      invalid.push(id);
+    } else {
+      valid.push(id);
+    }
+  }
+  return { valid, invalid };
+};
+
+export type ReplaceWatchlistItemsResult =
+  | { ok: true; replaced: number; skippedInvalid: string[] }
+  | { ok: false; error: string };
+
+/**
+ * Atomically replace all items in a watchlist the user owns. Existing rows are
+ * deleted and re-inserted with sequential positions inside one transaction.
+ * Pass `aiTaskId`/`markAi` when an AI task curated the list to stamp
+ * provenance (`source: "ai"`, `aiGeneratedAt`, `aiTaskId`).
+ */
+export const replaceWatchlistItems = async ({
+  watchlistId,
+  userId,
+  itemIds,
+  aiTaskId,
+  markAi,
+}: {
+  watchlistId: number;
+  userId: string;
+  itemIds: string[];
+  aiTaskId?: number | null;
+  markAi?: boolean;
+}): Promise<ReplaceWatchlistItemsResult> => {
+  const watchlist = await db.query.watchlists.findFirst({
+    where: and(eq(watchlists.id, watchlistId), eq(watchlists.userId, userId)),
+  });
+
+  if (!watchlist) {
+    return { ok: false, error: "Watchlist not found or not owned by user" };
+  }
+
+  const deduped = dedupePreserveOrder(itemIds);
+
+  const fetched =
+    deduped.length > 0
+      ? await db
+          .select({ id: items.id, type: items.type })
+          .from(items)
+          .where(
+            and(
+              eq(items.serverId, watchlist.serverId),
+              inArray(items.id, deduped),
+            ),
+          )
+      : [];
+
+  const { valid, invalid } = partitionWatchlistItemIds({
+    candidateIds: deduped,
+    fetchedItems: fetched,
+    allowedItemType: watchlist.allowedItemType,
+  });
+
+  const markAiGenerated = markAi === true || (aiTaskId ?? null) !== null;
+
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(watchlistItems)
+      .where(eq(watchlistItems.watchlistId, watchlistId));
+
+    if (valid.length > 0) {
+      await tx.insert(watchlistItems).values(
+        valid.map((itemId, index) => ({
+          watchlistId,
+          itemId,
+          serverId: watchlist.serverId,
+          position: index,
+        })),
+      );
+    }
+
+    await tx
+      .update(watchlists)
+      .set({
+        updatedAt: new Date(),
+        ...(markAiGenerated
+          ? {
+              source: "ai",
+              aiGeneratedAt: new Date(),
+              aiTaskId: aiTaskId ?? null,
+            }
+          : {}),
+      })
+      .where(eq(watchlists.id, watchlistId));
+  });
+
+  await syncWatchlistToJellyfin(watchlist.serverId, watchlistId);
+  return { ok: true, replaced: valid.length, skippedInvalid: invalid };
 };
 
 /**

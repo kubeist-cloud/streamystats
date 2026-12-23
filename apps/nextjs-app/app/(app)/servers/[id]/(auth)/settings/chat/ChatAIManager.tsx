@@ -1,6 +1,7 @@
 "use client";
 
 import { Loader, Zap } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import {
@@ -31,113 +32,49 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
+import type {
+  AiProviderGroupRuleWithProvider,
+  AiProviderPublic,
+} from "@/lib/db/ai-providers";
 import type { ServerPublic } from "@/lib/types";
+import { AiProvidersManager } from "./AiProvidersManager";
+import { AuthentikManager } from "./AuthentikManager";
 import {
   type ChatProvider,
   clearChatConfigAction,
   saveChatConfigAction,
   testChatConnectionAction,
 } from "./actions";
+import { GroupRulesManager } from "./GroupRulesManager";
+import {
+  detectProviderPreset,
+  PROVIDER_PRESETS,
+  type PresetKey,
+} from "./ProviderFormDialog";
 
-const PROVIDER_PRESETS = {
-  openai: {
-    name: "OpenAI",
-    baseUrl: "https://api.openai.com/v1",
-    defaultModel: "gpt-4o-mini",
-    requiresApiKey: true,
-    provider: "openai-compatible" as ChatProvider,
-  },
-  anthropic: {
-    name: "Anthropic",
-    baseUrl: "https://api.anthropic.com",
-    defaultModel: "claude-3-5-sonnet-latest",
-    requiresApiKey: true,
-    provider: "anthropic" as ChatProvider,
-  },
-  gemini: {
-    name: "Google Gemini",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    defaultModel: "gemini-3.8-flash-high",
-    requiresApiKey: true,
-    provider: "gemini" as ChatProvider,
-  },
-  "together-ai": {
-    name: "Together AI",
-    baseUrl: "https://api.together.xyz/v1",
-    defaultModel: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-    requiresApiKey: true,
-    provider: "openai-compatible" as ChatProvider,
-  },
-  fireworks: {
-    name: "Fireworks AI",
-    baseUrl: "https://api.fireworks.ai/inference/v1",
-    defaultModel: "accounts/fireworks/models/llama-v3p1-70b-instruct",
-    requiresApiKey: true,
-    provider: "openai-compatible" as ChatProvider,
-  },
-  groq: {
-    name: "Groq",
-    baseUrl: "https://api.groq.com/openai/v1",
-    defaultModel: "llama-3.3-70b-versatile",
-    requiresApiKey: true,
-    provider: "openai-compatible" as ChatProvider,
-  },
-  openrouter: {
-    name: "OpenRouter",
-    baseUrl: "https://openrouter.ai/api/v1",
-    defaultModel: "openai/gpt-4o-mini",
-    requiresApiKey: true,
-    provider: "openai-compatible" as ChatProvider,
-  },
-  ollama: {
-    name: "Ollama",
-    baseUrl: "http://localhost:11434/v1",
-    defaultModel: "llama3.2",
-    requiresApiKey: false,
-    provider: "ollama" as ChatProvider,
-  },
-  "lm-studio": {
-    name: "LM Studio",
-    baseUrl: "http://localhost:1234/v1",
-    defaultModel: "local-model",
-    requiresApiKey: false,
-    provider: "openai-compatible" as ChatProvider,
-  },
-  custom: {
-    name: "Custom",
-    baseUrl: "",
-    defaultModel: "",
-    requiresApiKey: false,
-    provider: "openai-compatible" as ChatProvider,
-  },
-} as const;
-
-type PresetKey = keyof typeof PROVIDER_PRESETS;
-
-function detectPreset(server: ServerPublic): PresetKey {
-  // Not openai-compatible providers should be detected first regarless of url
-  if (server.chatProvider === "anthropic") {
-    return "anthropic";
-  }
-  if (server.chatProvider === "ollama") {
-    return "ollama";
-  }
-  if (server.chatProvider === "gemini") {
-    return "gemini";
-  }
-
-  const baseUrl = server.chatBaseUrl || "";
-  for (const [key, preset] of Object.entries(PROVIDER_PRESETS)) {
-    if (key !== "custom" && baseUrl === preset.baseUrl) {
-      return key as PresetKey;
-    }
-  }
-  return baseUrl ? "custom" : "openai";
+interface ChatAIManagerProps {
+  server: ServerPublic;
+  providers: AiProviderPublic[];
+  rules: AiProviderGroupRuleWithProvider[];
+  knownGroups: string[];
+  users: Array<{ id: string; name: string }>;
 }
 
-export function ChatAIManager({ server }: { server: ServerPublic }) {
+export function ChatAIManager({
+  server,
+  providers,
+  rules,
+  knownGroups,
+  users,
+}: ChatAIManagerProps) {
+  const router = useRouter();
+  const handleChanged = () => router.refresh();
+
   const [selectedPreset, setSelectedPreset] = useState<PresetKey>(
-    detectPreset(server),
+    detectProviderPreset({
+      provider: server.chatProvider ?? "",
+      baseUrl: server.chatBaseUrl,
+    }),
   );
 
   const [baseUrl, setBaseUrl] = useState(
@@ -240,12 +177,30 @@ export function ChatAIManager({ server }: { server: ServerPublic }) {
 
   return (
     <>
+      <AiProvidersManager
+        serverId={server.id}
+        providers={providers}
+        onChanged={handleChanged}
+      />
+
+      <AuthentikManager server={server} onChanged={handleChanged} />
+
+      <GroupRulesManager
+        serverId={server.id}
+        initialRules={rules}
+        providers={providers}
+        knownGroups={knownGroups}
+        users={users}
+        onChanged={handleChanged}
+      />
+
       <Card className="w-full mb-6">
         <CardHeader>
-          <CardTitle>AI Chat</CardTitle>
+          <CardTitle>Legacy Provider</CardTitle>
           <CardDescription>
-            Configure an AI provider to enable the chat assistant. Use Cmd+K to
-            ask questions about your watch history and get recommendations.
+            Single-provider configuration kept for backward compatibility. It is
+            used only when no named AI providers exist above. Use Cmd+K to ask
+            questions about your watch history and get recommendations.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">

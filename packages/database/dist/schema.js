@@ -1,7 +1,8 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.itemPeopleRelations = exports.peopleRelations = exports.watchlistItemsRelations = exports.watchlistsRelations = exports.hiddenRecommendationsRelations = exports.anomalyEventsRelations = exports.userFingerprintsRelations = exports.activityLocationsRelations = exports.sessionsRelations = exports.itemsRelations = exports.activitiesRelations = exports.usersRelations = exports.librariesRelations = exports.serverJobConfigurationsRelations = exports.serversRelations = exports.watchlistItems = exports.watchlists = exports.itemPeople = exports.people = exports.anomalyEvents = exports.userFingerprints = exports.activityLocations = exports.hiddenRecommendations = exports.activityLogCursors = exports.activeSessions = exports.sessions = exports.mediaSources = exports.items = exports.serverJobConfigurations = exports.jobResults = exports.activities = exports.userMergeAudit = exports.userMerges = exports.users = exports.libraries = exports.servers = void 0;
+exports.itemPeopleRelations = exports.peopleRelations = exports.watchlistItemsRelations = exports.watchlistsRelations = exports.hiddenRecommendationsRelations = exports.anomalyEventsRelations = exports.userFingerprintsRelations = exports.activityLocationsRelations = exports.sessionsRelations = exports.itemsRelations = exports.activitiesRelations = exports.usersRelations = exports.librariesRelations = exports.serverJobConfigurationsRelations = exports.aiTaskRunsRelations = exports.aiTaskUserPreferencesRelations = exports.aiScheduledTasksRelations = exports.userExternalGroupsRelations = exports.aiProviderGroupRulesRelations = exports.aiProvidersRelations = exports.serversRelations = exports.aiTaskRuns = exports.aiTaskUserPreferences = exports.aiScheduledTasks = exports.userExternalGroups = exports.aiProviderGroupRules = exports.aiProviders = exports.itemLibraries = exports.watchlistItems = exports.watchlists = exports.itemPeople = exports.people = exports.anomalyEvents = exports.userFingerprints = exports.activityLocations = exports.hiddenRecommendations = exports.activityLogCursors = exports.activeSessions = exports.sessions = exports.mediaSources = exports.items = exports.serverJobConfigurations = exports.jobResults = exports.activities = exports.userMergeAudit = exports.userMerges = exports.users = exports.libraries = exports.servers = void 0;
 const pg_core_1 = require("drizzle-orm/pg-core");
+const drizzle_orm_1 = require("drizzle-orm");
 // Custom vector type that supports variable dimensions
 // This allows storing embeddings of any size without hardcoding dimensions
 const vector = (0, pg_core_1.customType)({
@@ -32,7 +33,7 @@ const tsvector = (0, pg_core_1.customType)({
         return value;
     },
 });
-const drizzle_orm_1 = require("drizzle-orm");
+const drizzle_orm_2 = require("drizzle-orm");
 // =============================================================================
 // Tables
 // =============================================================================
@@ -67,10 +68,26 @@ exports.servers = (0, pg_core_1.pgTable)("servers", {
     embeddingDimensions: (0, pg_core_1.integer)("embedding_dimensions").default(1536),
     // AI Chat configuration (separate from embedding AI)
     // Supports OpenAI-compatible, Anthropic, Ollama, and Google Gemini.
+    // Legacy single-provider config; superseded by the ai_providers table.
     chatProvider: (0, pg_core_1.text)("chat_provider"), // "openai-compatible" | "ollama" | "anthropic" | "gemini"
     chatBaseUrl: (0, pg_core_1.text)("chat_base_url"),
     chatApiKey: (0, pg_core_1.text)("chat_api_key"),
     chatModel: (0, pg_core_1.text)("chat_model"),
+    // authentik SSO integration - syncs group memberships used to route
+    // users to different AI providers
+    authentikUrl: (0, pg_core_1.text)("authentik_url"),
+    authentikApiToken: (0, pg_core_1.text)("authentik_api_token"),
+    authentikSyncEnabled: (0, pg_core_1.boolean)("authentik_sync_enabled")
+        .notNull()
+        .default(false),
+    authentikLastSyncedAt: (0, pg_core_1.timestamp)("authentik_last_synced_at", {
+        withTimezone: true,
+    }),
+    // Seerr (Jellyseerr/Overseerr) request integration
+    seerrUrl: (0, pg_core_1.text)("seerr_url"),
+    seerrInternalUrl: (0, pg_core_1.text)("seerr_internal_url"),
+    seerrApiKey: (0, pg_core_1.text)("seerr_api_key"),
+    seerrEnabled: (0, pg_core_1.boolean)("seerr_enabled").notNull().default(false),
     // Sync status tracking
     syncStatus: (0, pg_core_1.text)("sync_status").notNull().default("pending"), // pending, syncing, completed, failed
     syncProgress: (0, pg_core_1.text)("sync_progress").notNull().default("not_started"), // not_started, users, libraries, items, activities, completed
@@ -688,6 +705,16 @@ exports.watchlists = (0, pg_core_1.pgTable)("watchlists", {
     isPromoted: (0, pg_core_1.boolean)("is_promoted").notNull().default(false), // Admin-only: visible on all users' home screens in external clients
     allowedItemType: (0, pg_core_1.text)("allowed_item_type"), // If set, only items of this type can be added (Movie, Series, Episode, etc.)
     defaultSortOrder: (0, pg_core_1.text)("default_sort_order").notNull().default("custom"), // custom, name, dateAdded, releaseDate
+    // Provenance: "manual" lists are user-created; AI task runs can also
+    // generate lists, tracked via aiTaskId/aiGeneratedAt.
+    source: (0, pg_core_1.text)("source").notNull().default("manual"), // manual, ai_task
+    aiTaskId: (0, pg_core_1.integer)("ai_task_id").references(() => exports.aiScheduledTasks.id, {
+        onDelete: "set null",
+    }),
+    aiGeneratedAt: (0, pg_core_1.timestamp)("ai_generated_at", { withTimezone: true }),
+    // Jellyfin-native playlist mirroring this watchlist, kept in sync on
+    // every mutation. Null until the first successful sync.
+    jellyfinPlaylistId: (0, pg_core_1.text)("jellyfin_playlist_id"),
     createdAt: (0, pg_core_1.timestamp)("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: (0, pg_core_1.timestamp)("updated_at", { withTimezone: true }).defaultNow().notNull(),
     // Full-text search vector - populated by database trigger
@@ -722,8 +749,166 @@ exports.watchlistItems = (0, pg_core_1.pgTable)("watchlist_items", {
     (0, pg_core_1.index)("watchlist_items_item_idx").on(table.itemId),
     (0, pg_core_1.unique)("watchlist_items_unique").on(table.watchlistId, table.itemId),
 ]);
+// Item libraries junction table - every library the sync has seen an item in.
+// Jellyfin lists an item under one ID in each library that has its folder,
+// while items.library_id only has room for one of them.
+exports.itemLibraries = (0, pg_core_1.pgTable)("item_libraries", {
+    serverId: (0, pg_core_1.integer)("server_id").notNull(),
+    itemId: (0, pg_core_1.text)("item_id").notNull(),
+    libraryId: (0, pg_core_1.text)("library_id").notNull(),
+}, (table) => [
+    (0, pg_core_1.primaryKey)({ columns: [table.serverId, table.itemId, table.libraryId] }),
+    (0, pg_core_1.foreignKey)({
+        name: "item_libraries_items_server_fk",
+        columns: [table.serverId, table.itemId],
+        foreignColumns: [exports.items.serverId, exports.items.id],
+    }).onDelete("cascade"),
+    (0, pg_core_1.foreignKey)({
+        name: "item_libraries_libraries_server_fk",
+        columns: [table.serverId, table.libraryId],
+        foreignColumns: [exports.libraries.serverId, exports.libraries.id],
+    }).onDelete("cascade"),
+    (0, pg_core_1.index)("item_libraries_library_idx").on(table.serverId, table.libraryId),
+]);
+// AI providers table - named chat/LLM providers per server.
+// Users are routed to a provider via ai_provider_group_rules (authentik
+// groups) or the per-server default; the legacy servers.chat_* columns act
+// as a final fallback for servers without any provider rows.
+exports.aiProviders = (0, pg_core_1.pgTable)("ai_providers", {
+    id: (0, pg_core_1.serial)("id").primaryKey(),
+    serverId: (0, pg_core_1.integer)("server_id")
+        .notNull()
+        .references(() => exports.servers.id, { onDelete: "cascade" }),
+    name: (0, pg_core_1.text)("name").notNull(),
+    slug: (0, pg_core_1.text)("slug").notNull(),
+    provider: (0, pg_core_1.text)("provider").notNull(), // "openai-compatible" | "ollama" | "anthropic" | "gemini"
+    baseUrl: (0, pg_core_1.text)("base_url"),
+    apiKey: (0, pg_core_1.text)("api_key"),
+    model: (0, pg_core_1.text)("model").notNull(),
+    isDefault: (0, pg_core_1.boolean)("is_default").notNull().default(false),
+    enabled: (0, pg_core_1.boolean)("enabled").notNull().default(true),
+    maxTokens: (0, pg_core_1.integer)("max_tokens"),
+    createdAt: (0, pg_core_1.timestamp)("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: (0, pg_core_1.timestamp)("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+    (0, pg_core_1.unique)("ai_providers_server_slug_unique").on(table.serverId, table.slug),
+    // At most one default provider per server
+    (0, pg_core_1.uniqueIndex)("ai_providers_server_default_unique")
+        .on(table.serverId)
+        .where((0, drizzle_orm_1.sql) `${table.isDefault} = true`),
+    (0, pg_core_1.index)("ai_providers_server_id_idx").on(table.serverId),
+]);
+// Maps external identity groups (authentik) to AI providers, priority ordered
+exports.aiProviderGroupRules = (0, pg_core_1.pgTable)("ai_provider_group_rules", {
+    id: (0, pg_core_1.serial)("id").primaryKey(),
+    serverId: (0, pg_core_1.integer)("server_id")
+        .notNull()
+        .references(() => exports.servers.id, { onDelete: "cascade" }),
+    groupName: (0, pg_core_1.text)("group_name").notNull(),
+    aiProviderId: (0, pg_core_1.integer)("ai_provider_id")
+        .notNull()
+        .references(() => exports.aiProviders.id, { onDelete: "cascade" }),
+    priority: (0, pg_core_1.integer)("priority").notNull().default(100),
+    enabled: (0, pg_core_1.boolean)("enabled").notNull().default(true),
+    createdAt: (0, pg_core_1.timestamp)("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: (0, pg_core_1.timestamp)("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+    (0, pg_core_1.unique)("ai_provider_group_rules_server_group_unique").on(table.serverId, table.groupName),
+    (0, pg_core_1.index)("ai_provider_group_rules_server_priority_idx").on(table.serverId, table.priority),
+]);
+// External group memberships per Jellyfin user, synced from authentik
+exports.userExternalGroups = (0, pg_core_1.pgTable)("user_external_groups", {
+    id: (0, pg_core_1.serial)("id").primaryKey(),
+    serverId: (0, pg_core_1.integer)("server_id")
+        .notNull()
+        .references(() => exports.servers.id, { onDelete: "cascade" }),
+    userId: (0, pg_core_1.text)("user_id").notNull(), // Jellyfin user ID
+    source: (0, pg_core_1.text)("source").notNull().default("authentik"),
+    groupName: (0, pg_core_1.text)("group_name").notNull(),
+    syncedAt: (0, pg_core_1.timestamp)("synced_at", { withTimezone: true })
+        .defaultNow()
+        .notNull(),
+}, (table) => [
+    (0, pg_core_1.unique)("user_external_groups_unique").on(table.serverId, table.userId, table.source, table.groupName),
+    (0, pg_core_1.index)("user_external_groups_server_user_idx").on(table.serverId, table.userId),
+    (0, pg_core_1.index)("user_external_groups_server_group_idx").on(table.serverId, table.groupName),
+]);
+// Scheduled AI tasks - recurring prompts run per targeted user
+exports.aiScheduledTasks = (0, pg_core_1.pgTable)("ai_scheduled_tasks", {
+    id: (0, pg_core_1.serial)("id").primaryKey(),
+    serverId: (0, pg_core_1.integer)("server_id")
+        .notNull()
+        .references(() => exports.servers.id, { onDelete: "cascade" }),
+    name: (0, pg_core_1.text)("name").notNull(),
+    description: (0, pg_core_1.text)("description"),
+    prompt: (0, pg_core_1.text)("prompt").notNull(),
+    cronExpression: (0, pg_core_1.text)("cron_expression").notNull(),
+    timezone: (0, pg_core_1.text)("timezone"),
+    enabled: (0, pg_core_1.boolean)("enabled").notNull().default(true),
+    // "all_users" | "authentik_group" | "specific_users"
+    targetType: (0, pg_core_1.text)("target_type").notNull().default("all_users"),
+    targetGroupName: (0, pg_core_1.text)("target_group_name"),
+    targetUserIds: (0, pg_core_1.text)("target_user_ids").array().default([]),
+    optInByDefault: (0, pg_core_1.boolean)("opt_in_by_default").notNull().default(true),
+    allowedToolGroups: (0, pg_core_1.text)("allowed_tool_groups")
+        .array()
+        .notNull()
+        .default((0, drizzle_orm_1.sql) `'{"library","recommendations","watchlists"}'::text[]`),
+    aiProviderOverrideId: (0, pg_core_1.integer)("ai_provider_override_id").references(() => exports.aiProviders.id, { onDelete: "set null" }),
+    maxSteps: (0, pg_core_1.integer)("max_steps").notNull().default(8),
+    maxSeerrRequests: (0, pg_core_1.integer)("max_seerr_requests").notNull().default(3),
+    lastRunAt: (0, pg_core_1.timestamp)("last_run_at", { withTimezone: true }),
+    createdByUserId: (0, pg_core_1.text)("created_by_user_id"),
+    createdAt: (0, pg_core_1.timestamp)("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: (0, pg_core_1.timestamp)("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+    (0, pg_core_1.index)("ai_scheduled_tasks_server_id_idx").on(table.serverId),
+]);
+// Per-user opt-in/out and custom notes for a scheduled AI task
+exports.aiTaskUserPreferences = (0, pg_core_1.pgTable)("ai_task_user_preferences", {
+    id: (0, pg_core_1.serial)("id").primaryKey(),
+    taskId: (0, pg_core_1.integer)("task_id")
+        .notNull()
+        .references(() => exports.aiScheduledTasks.id, { onDelete: "cascade" }),
+    userId: (0, pg_core_1.text)("user_id").notNull(), // Jellyfin user ID
+    optedIn: (0, pg_core_1.boolean)("opted_in").notNull(),
+    customPromptNote: (0, pg_core_1.text)("custom_prompt_note"),
+    updatedAt: (0, pg_core_1.timestamp)("updated_at", { withTimezone: true })
+        .defaultNow()
+        .notNull(),
+}, (table) => [
+    (0, pg_core_1.unique)("ai_task_user_preferences_task_user_unique").on(table.taskId, table.userId),
+]);
+// Run log for scheduled AI tasks - one row per task execution per user
+exports.aiTaskRuns = (0, pg_core_1.pgTable)("ai_task_runs", {
+    id: (0, pg_core_1.serial)("id").primaryKey(),
+    taskId: (0, pg_core_1.integer)("task_id")
+        .notNull()
+        .references(() => exports.aiScheduledTasks.id, { onDelete: "cascade" }),
+    serverId: (0, pg_core_1.integer)("server_id")
+        .notNull()
+        .references(() => exports.servers.id, { onDelete: "cascade" }),
+    userId: (0, pg_core_1.text)("user_id").notNull(), // Jellyfin user ID
+    aiProviderId: (0, pg_core_1.integer)("ai_provider_id").references(() => exports.aiProviders.id, {
+        onDelete: "set null",
+    }),
+    trigger: (0, pg_core_1.text)("trigger").notNull().default("scheduled"), // scheduled, manual
+    status: (0, pg_core_1.text)("status").notNull().default("pending"), // pending, running, completed, failed, skipped
+    summaryText: (0, pg_core_1.text)("summary_text"),
+    toolCallsLog: (0, pg_core_1.jsonb)("tool_calls_log").$type(),
+    errorMessage: (0, pg_core_1.text)("error_message"),
+    promptTokens: (0, pg_core_1.integer)("prompt_tokens"),
+    completionTokens: (0, pg_core_1.integer)("completion_tokens"),
+    startedAt: (0, pg_core_1.timestamp)("started_at", { withTimezone: true }),
+    completedAt: (0, pg_core_1.timestamp)("completed_at", { withTimezone: true }),
+    createdAt: (0, pg_core_1.timestamp)("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+    (0, pg_core_1.index)("ai_task_runs_task_created_idx").on(table.taskId, table.createdAt),
+    (0, pg_core_1.index)("ai_task_runs_server_user_created_idx").on(table.serverId, table.userId, table.createdAt),
+    (0, pg_core_1.index)("ai_task_runs_status_idx").on(table.status),
+]);
 // Define relationships
-exports.serversRelations = (0, drizzle_orm_1.relations)(exports.servers, ({ many }) => ({
+exports.serversRelations = (0, drizzle_orm_2.relations)(exports.servers, ({ many }) => ({
     libraries: many(exports.libraries),
     users: many(exports.users),
     activities: many(exports.activities),
@@ -736,21 +921,83 @@ exports.serversRelations = (0, drizzle_orm_1.relations)(exports.servers, ({ many
     people: many(exports.people),
     itemPeople: many(exports.itemPeople),
     jobConfigurations: many(exports.serverJobConfigurations),
+    aiProviders: many(exports.aiProviders),
+    aiProviderGroupRules: many(exports.aiProviderGroupRules),
+    userExternalGroups: many(exports.userExternalGroups),
+    aiScheduledTasks: many(exports.aiScheduledTasks),
+    aiTaskRuns: many(exports.aiTaskRuns),
 }));
-exports.serverJobConfigurationsRelations = (0, drizzle_orm_1.relations)(exports.serverJobConfigurations, ({ one }) => ({
+exports.aiProvidersRelations = (0, drizzle_orm_2.relations)(exports.aiProviders, ({ one, many }) => ({
+    server: one(exports.servers, {
+        fields: [exports.aiProviders.serverId],
+        references: [exports.servers.id],
+    }),
+    groupRules: many(exports.aiProviderGroupRules),
+    taskRuns: many(exports.aiTaskRuns),
+}));
+exports.aiProviderGroupRulesRelations = (0, drizzle_orm_2.relations)(exports.aiProviderGroupRules, ({ one }) => ({
+    server: one(exports.servers, {
+        fields: [exports.aiProviderGroupRules.serverId],
+        references: [exports.servers.id],
+    }),
+    aiProvider: one(exports.aiProviders, {
+        fields: [exports.aiProviderGroupRules.aiProviderId],
+        references: [exports.aiProviders.id],
+    }),
+}));
+exports.userExternalGroupsRelations = (0, drizzle_orm_2.relations)(exports.userExternalGroups, ({ one }) => ({
+    server: one(exports.servers, {
+        fields: [exports.userExternalGroups.serverId],
+        references: [exports.servers.id],
+    }),
+}));
+exports.aiScheduledTasksRelations = (0, drizzle_orm_2.relations)(exports.aiScheduledTasks, ({ one, many }) => ({
+    server: one(exports.servers, {
+        fields: [exports.aiScheduledTasks.serverId],
+        references: [exports.servers.id],
+    }),
+    aiProviderOverride: one(exports.aiProviders, {
+        fields: [exports.aiScheduledTasks.aiProviderOverrideId],
+        references: [exports.aiProviders.id],
+    }),
+    userPreferences: many(exports.aiTaskUserPreferences),
+    runs: many(exports.aiTaskRuns),
+    watchlists: many(exports.watchlists),
+}));
+exports.aiTaskUserPreferencesRelations = (0, drizzle_orm_2.relations)(exports.aiTaskUserPreferences, ({ one }) => ({
+    task: one(exports.aiScheduledTasks, {
+        fields: [exports.aiTaskUserPreferences.taskId],
+        references: [exports.aiScheduledTasks.id],
+    }),
+}));
+exports.aiTaskRunsRelations = (0, drizzle_orm_2.relations)(exports.aiTaskRuns, ({ one }) => ({
+    task: one(exports.aiScheduledTasks, {
+        fields: [exports.aiTaskRuns.taskId],
+        references: [exports.aiScheduledTasks.id],
+    }),
+    server: one(exports.servers, {
+        fields: [exports.aiTaskRuns.serverId],
+        references: [exports.servers.id],
+    }),
+    aiProvider: one(exports.aiProviders, {
+        fields: [exports.aiTaskRuns.aiProviderId],
+        references: [exports.aiProviders.id],
+    }),
+}));
+exports.serverJobConfigurationsRelations = (0, drizzle_orm_2.relations)(exports.serverJobConfigurations, ({ one }) => ({
     server: one(exports.servers, {
         fields: [exports.serverJobConfigurations.serverId],
         references: [exports.servers.id],
     }),
 }));
-exports.librariesRelations = (0, drizzle_orm_1.relations)(exports.libraries, ({ one, many }) => ({
+exports.librariesRelations = (0, drizzle_orm_2.relations)(exports.libraries, ({ one, many }) => ({
     server: one(exports.servers, {
         fields: [exports.libraries.serverId],
         references: [exports.servers.id],
     }),
     items: many(exports.items),
 }));
-exports.usersRelations = (0, drizzle_orm_1.relations)(exports.users, ({ one, many }) => ({
+exports.usersRelations = (0, drizzle_orm_2.relations)(exports.users, ({ one, many }) => ({
     server: one(exports.servers, {
         fields: [exports.users.serverId],
         references: [exports.servers.id],
@@ -760,7 +1007,7 @@ exports.usersRelations = (0, drizzle_orm_1.relations)(exports.users, ({ one, man
     fingerprints: many(exports.userFingerprints),
     anomalyEvents: many(exports.anomalyEvents),
 }));
-exports.activitiesRelations = (0, drizzle_orm_1.relations)(exports.activities, ({ one, many }) => ({
+exports.activitiesRelations = (0, drizzle_orm_2.relations)(exports.activities, ({ one, many }) => ({
     server: one(exports.servers, {
         fields: [exports.activities.serverId],
         references: [exports.servers.id],
@@ -772,7 +1019,7 @@ exports.activitiesRelations = (0, drizzle_orm_1.relations)(exports.activities, (
     location: one(exports.activityLocations),
     anomalyEvents: many(exports.anomalyEvents),
 }));
-exports.itemsRelations = (0, drizzle_orm_1.relations)(exports.items, ({ one, many }) => ({
+exports.itemsRelations = (0, drizzle_orm_2.relations)(exports.items, ({ one, many }) => ({
     server: one(exports.servers, {
         fields: [exports.items.serverId],
         references: [exports.servers.id],
@@ -790,7 +1037,7 @@ exports.itemsRelations = (0, drizzle_orm_1.relations)(exports.items, ({ one, man
     watchlistItems: many(exports.watchlistItems),
     itemPeople: many(exports.itemPeople),
 }));
-exports.sessionsRelations = (0, drizzle_orm_1.relations)(exports.sessions, ({ one, many }) => ({
+exports.sessionsRelations = (0, drizzle_orm_2.relations)(exports.sessions, ({ one, many }) => ({
     server: one(exports.servers, {
         fields: [exports.sessions.serverId],
         references: [exports.servers.id],
@@ -804,13 +1051,13 @@ exports.sessionsRelations = (0, drizzle_orm_1.relations)(exports.sessions, ({ on
         references: [exports.items.serverId, exports.items.id],
     }),
 }));
-exports.activityLocationsRelations = (0, drizzle_orm_1.relations)(exports.activityLocations, ({ one }) => ({
+exports.activityLocationsRelations = (0, drizzle_orm_2.relations)(exports.activityLocations, ({ one }) => ({
     activity: one(exports.activities, {
         fields: [exports.activityLocations.activityId],
         references: [exports.activities.id],
     }),
 }));
-exports.userFingerprintsRelations = (0, drizzle_orm_1.relations)(exports.userFingerprints, ({ one }) => ({
+exports.userFingerprintsRelations = (0, drizzle_orm_2.relations)(exports.userFingerprints, ({ one }) => ({
     user: one(exports.users, {
         fields: [exports.userFingerprints.userId],
         references: [exports.users.id],
@@ -820,7 +1067,7 @@ exports.userFingerprintsRelations = (0, drizzle_orm_1.relations)(exports.userFin
         references: [exports.servers.id],
     }),
 }));
-exports.anomalyEventsRelations = (0, drizzle_orm_1.relations)(exports.anomalyEvents, ({ one }) => ({
+exports.anomalyEventsRelations = (0, drizzle_orm_2.relations)(exports.anomalyEvents, ({ one }) => ({
     user: one(exports.users, {
         fields: [exports.anomalyEvents.userId],
         references: [exports.users.id],
@@ -834,7 +1081,7 @@ exports.anomalyEventsRelations = (0, drizzle_orm_1.relations)(exports.anomalyEve
         references: [exports.activities.id],
     }),
 }));
-exports.hiddenRecommendationsRelations = (0, drizzle_orm_1.relations)(exports.hiddenRecommendations, ({ one }) => ({
+exports.hiddenRecommendationsRelations = (0, drizzle_orm_2.relations)(exports.hiddenRecommendations, ({ one }) => ({
     server: one(exports.servers, {
         fields: [exports.hiddenRecommendations.serverId],
         references: [exports.servers.id],
@@ -844,14 +1091,18 @@ exports.hiddenRecommendationsRelations = (0, drizzle_orm_1.relations)(exports.hi
         references: [exports.items.serverId, exports.items.id],
     }),
 }));
-exports.watchlistsRelations = (0, drizzle_orm_1.relations)(exports.watchlists, ({ one, many }) => ({
+exports.watchlistsRelations = (0, drizzle_orm_2.relations)(exports.watchlists, ({ one, many }) => ({
     server: one(exports.servers, {
         fields: [exports.watchlists.serverId],
         references: [exports.servers.id],
     }),
+    aiTask: one(exports.aiScheduledTasks, {
+        fields: [exports.watchlists.aiTaskId],
+        references: [exports.aiScheduledTasks.id],
+    }),
     items: many(exports.watchlistItems),
 }));
-exports.watchlistItemsRelations = (0, drizzle_orm_1.relations)(exports.watchlistItems, ({ one }) => ({
+exports.watchlistItemsRelations = (0, drizzle_orm_2.relations)(exports.watchlistItems, ({ one }) => ({
     watchlist: one(exports.watchlists, {
         fields: [exports.watchlistItems.serverId, exports.watchlistItems.watchlistId],
         references: [exports.watchlists.serverId, exports.watchlists.id],
@@ -861,14 +1112,14 @@ exports.watchlistItemsRelations = (0, drizzle_orm_1.relations)(exports.watchlist
         references: [exports.items.serverId, exports.items.id],
     }),
 }));
-exports.peopleRelations = (0, drizzle_orm_1.relations)(exports.people, ({ one, many }) => ({
+exports.peopleRelations = (0, drizzle_orm_2.relations)(exports.people, ({ one, many }) => ({
     server: one(exports.servers, {
         fields: [exports.people.serverId],
         references: [exports.servers.id],
     }),
     itemPeople: many(exports.itemPeople),
 }));
-exports.itemPeopleRelations = (0, drizzle_orm_1.relations)(exports.itemPeople, ({ one }) => ({
+exports.itemPeopleRelations = (0, drizzle_orm_2.relations)(exports.itemPeople, ({ one }) => ({
     item: one(exports.items, {
         fields: [exports.itemPeople.serverId, exports.itemPeople.itemId],
         references: [exports.items.serverId, exports.items.id],

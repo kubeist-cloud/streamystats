@@ -17,7 +17,11 @@ const ChatDialog = dynamic(
 interface ChatDialogWrapperProps {
   chatConfigured: boolean;
   me?: User;
-  server?: { url: string; internalUrl?: string | null };
+  server?: {
+    url: string;
+    internalUrl?: string | null;
+    seerrUrl?: string | null;
+  };
 }
 
 export function ChatDialogWrapper({
@@ -38,7 +42,7 @@ export function ChatDialogWrapper({
           setHasOpened(true);
           setOpen(true);
         }}
-        aria-label="Open AI Assistant"
+        aria-label="Ask Gaylord"
       >
         <Sparkles className="h-4 w-4" />
       </Button>
