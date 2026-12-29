@@ -6,7 +6,21 @@ mock.module("server-only", () => ({}));
 // Load the real module first so table objects stay genuine; only `db` is faked.
 const realDbModule = await import("@streamystats/database");
 
-let itemsRows: { id: string; name: string; tmdb: string | null }[] = [];
+let itemsRows: {
+  id: string;
+  name: string;
+  type: string | null;
+  year: number | null;
+  tmdb: string | null;
+}[] = [];
+const mkItem = (over: Partial<(typeof itemsRows)[number]>) => ({
+  id: "item",
+  name: "Untitled",
+  type: "Movie",
+  year: 2024,
+  tmdb: null,
+  ...over,
+});
 
 const fakeDb = {
   select: () => ({
@@ -67,8 +81,8 @@ const ctx = { toolCallId: "t", messages: [] } as never;
 
 // --- in-library + already-requested titles are filtered out of results ---
 itemsRows = [
-  { id: "jf-tmdb-1", name: "In Lib TMDB", tmdb: "1" },
-  { id: "jf-name-2", name: "In Lib Name", tmdb: null },
+  mkItem({ id: "jf-tmdb-1", name: "In Lib TMDB", tmdb: "1" }),
+  mkItem({ id: "jf-name-2", name: "In Lib Name" }),
 ];
 searchResults = [
   mkResult({ tmdbId: 1, title: "In Lib TMDB" }),
@@ -112,6 +126,46 @@ searchResults = [
   );
   assert.equal(out?.results?.length, 5);
   assert.equal(out?.alreadyInLibrary?.length, 3);
+}
+
+// --- same title is not the same work ---
+{
+  const requestable = async (
+    item: Parameters<typeof mkItem>[0],
+    hit: Parameters<typeof mkResult>[0],
+  ) => {
+    itemsRows = [mkItem(item)];
+    searchResults = [mkResult(hit)];
+    const out = await tools.searchSeerrMedia.execute?.(
+      { query: "x", page: 1, onlyRequestable: true },
+      ctx,
+    );
+    return out?.results?.length === 1;
+  };
+  const dune2021 = { tmdbId: 438631, title: "Dune", year: 2021 };
+  assert.equal(
+    await requestable({ name: "Dune", year: 1984, tmdb: "841" }, dune2021),
+    true,
+    "a remake with another TMDB ID stays requestable",
+  );
+  assert.equal(
+    await requestable({ name: "Dune", year: 1984 }, dune2021),
+    true,
+    "without an ID the year tells remakes apart",
+  );
+  assert.equal(
+    await requestable({ name: "Dune", year: 2021 }, dune2021),
+    false,
+    "without an ID title and year identify the item",
+  );
+  assert.equal(
+    await requestable(
+      { name: "Other", type: "Series", tmdb: "438631" },
+      dune2021,
+    ),
+    true,
+    "movie and tv TMDB IDs are separate namespaces",
+  );
 }
 
 console.log("seerr-tools scenarios passed");

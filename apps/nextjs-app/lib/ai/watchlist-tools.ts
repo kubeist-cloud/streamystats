@@ -8,7 +8,7 @@ import {
   watchlists,
 } from "@streamystats/database";
 import { tool } from "ai";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   createWatchlist as createWatchlistDb,
@@ -37,17 +37,26 @@ const watchlistRefSchema = z.object({
     .describe("Watchlist name to look up when no ID is known"),
 });
 
-/** Resolve a watchlist ref (id or name) to a watchlist row the user can see. */
+const NOT_THIS_TASK =
+  "This watchlist was not created by this automation, so it must stay as it is. Create a separate watchlist with createWatchlist instead.";
+
+/**
+ * Resolve a watchlist ref (id or name) to a watchlist row the user can see.
+ * Names are not unique: the user's own list wins over a public one, and the
+ * running task's list over the user's other lists.
+ */
 export const resolveWatchlistRef = async ({
   serverId,
   userId,
   watchlistId,
   name,
+  aiTaskId,
 }: {
   serverId: number;
   userId: string;
   watchlistId?: number;
   name?: string;
+  aiTaskId?: number | null;
 }): Promise<Watchlist | null> => {
   if (watchlistId !== undefined) {
     const watchlist = await db.query.watchlists.findFirst({
@@ -68,7 +77,15 @@ export const resolveWatchlistRef = async ({
       where: and(
         eq(watchlists.serverId, serverId),
         eq(watchlists.name, name.trim()),
+        or(eq(watchlists.userId, userId), eq(watchlists.isPublic, true)),
       ),
+      orderBy: [
+        desc(eq(watchlists.userId, userId)),
+        ...(aiTaskId != null
+          ? [desc(sql`${watchlists.aiTaskId} IS NOT DISTINCT FROM ${aiTaskId}`)]
+          : []),
+        desc(watchlists.updatedAt),
+      ],
     });
     if (candidate && (candidate.userId === userId || candidate.isPublic)) {
       return candidate;
@@ -81,6 +98,7 @@ export const resolveWatchlistRef = async ({
 const summarizeWatchlist = (
   watchlist: Watchlist & { itemCount?: number },
   userId: string,
+  aiTaskId?: number | null,
 ) => ({
   id: watchlist.id,
   name: watchlist.name,
@@ -91,6 +109,9 @@ const summarizeWatchlist = (
   source: watchlist.source,
   aiGeneratedAt: watchlist.aiGeneratedAt,
   isOwner: watchlist.userId === userId,
+  ...(aiTaskId != null
+    ? { managedByThisTask: watchlist.aiTaskId === aiTaskId }
+    : {}),
   updatedAt: watchlist.updatedAt,
 });
 
@@ -157,15 +178,20 @@ export function createWatchlistTools({
     aiGeneratedAt: new Date(),
   };
 
+  // A scheduled task runs unattended for many users: it may only change lists
+  // it created, never a user's list that happens to have the same name.
+  const isOffLimits = (watchlist: Watchlist) =>
+    aiTaskId != null && watchlist.aiTaskId !== aiTaskId;
+
   return {
     listUserWatchlists: tool({
       description:
-        "List the current user's watchlists plus public watchlists shared by others. Returns id, name, itemCount, isPublic, source ('ai' = AI curated) and ownership.",
+        "List the current user's watchlists plus public watchlists shared by others. Returns id, name, itemCount, isPublic, source ('ai' = AI curated) and ownership. In a scheduled task, managedByThisTask marks the lists this task created; only those can be changed.",
       inputSchema: z.object({}),
       execute: async () => {
         const lists = await getWatchlistsForUser({ serverId, userId });
         return {
-          watchlists: lists.map((w) => summarizeWatchlist(w, userId)),
+          watchlists: lists.map((w) => summarizeWatchlist(w, userId, aiTaskId)),
           message: `Found ${lists.length} watchlist${
             lists.length === 1 ? "" : "s"
           }`,
@@ -189,6 +215,7 @@ export function createWatchlistTools({
           userId,
           watchlistId,
           name,
+          aiTaskId,
         });
         if (!watchlist) {
           return {
@@ -313,9 +340,13 @@ export function createWatchlistTools({
           userId,
           watchlistId,
           name,
+          aiTaskId,
         });
         if (!watchlist) {
           return { message: "Watchlist not found" };
+        }
+        if (isOffLimits(watchlist)) {
+          return { message: NOT_THIS_TASK };
         }
 
         const updates: Parameters<typeof updateWatchlistDb>[0]["data"] = {};
@@ -356,6 +387,7 @@ export function createWatchlistTools({
           userId,
           watchlistId,
           name,
+          aiTaskId,
         });
         if (!watchlist) {
           return { added: 0, skipped: itemIds, message: "Watchlist not found" };
@@ -366,6 +398,9 @@ export function createWatchlistTools({
             skipped: itemIds,
             message: "You can only modify watchlists you own",
           };
+        }
+        if (isOffLimits(watchlist)) {
+          return { added: 0, skipped: itemIds, message: NOT_THIS_TASK };
         }
 
         const { valid, skipped } = await validateItemIdsForWatchlist({
@@ -441,6 +476,7 @@ export function createWatchlistTools({
           userId,
           watchlistId,
           name,
+          aiTaskId,
         });
         if (!watchlist) {
           return {
@@ -453,6 +489,9 @@ export function createWatchlistTools({
             removed: 0,
             message: "You can only modify watchlists you own",
           };
+        }
+        if (isOffLimits(watchlist)) {
+          return { removed: 0, message: NOT_THIS_TASK };
         }
 
         const deduped = dedupePreserveOrder(itemIds);
@@ -497,6 +536,7 @@ export function createWatchlistTools({
           userId,
           watchlistId,
           name,
+          aiTaskId,
         });
         if (!watchlist) {
           return { ok: false, message: "Watchlist not found" };
@@ -506,6 +546,9 @@ export function createWatchlistTools({
             ok: false,
             message: "You can only modify watchlists you own",
           };
+        }
+        if (isOffLimits(watchlist)) {
+          return { ok: false, message: NOT_THIS_TASK };
         }
 
         const result = await replaceWatchlistItemsDb({
@@ -549,6 +592,9 @@ export function createWatchlistTools({
             deleted: false,
             message: "Watchlist not found or you do not own it",
           };
+        }
+        if (isOffLimits(watchlist)) {
+          return { deleted: false, message: NOT_THIS_TASK };
         }
 
         const deleted = await deleteWatchlistDb({ watchlistId, userId });

@@ -145,6 +145,7 @@ Guidelines:
 - When mentioning library items use [NAME](item://ITEM_ID) links.
 - When mentioning watchlists use [NAME](watchlist://WATCHLIST_ID) links.
 - When mentioning media that lives on Seerr (not yet in the library) use [TITLE](seerr://movie/TMDB_ID) or [TITLE](seerr://tv/TMDB_ID) links.
+- You can only change watchlists that you created for this task (managedByThisTask in listUserWatchlists). A list with the same name that is not yours belongs to the user: leave it alone and use your own.
 - When modifying watchlists prefer replaceWatchlistItems for rotating/weekly lists.
 - For Seerr requests: verify the title with search/details first, then report whether each request was auto-approved or is pending approval.
 - Stay within the scope of the task prompt; do not take unrelated destructive actions.`;

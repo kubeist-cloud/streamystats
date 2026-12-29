@@ -14,8 +14,35 @@ import {
 type LibraryMatch = {
   id: string;
   name: string;
+  type: string | null;
+  year: number | null;
   tmdb: string | null;
 };
+
+/**
+ * The library item a Seerr hit refers to. TMDB IDs decide when the item has
+ * one (they are only unique per media type). Items without an ID match on
+ * title and year, allowing a year of difference between metadata sources.
+ */
+function matchLibraryItem(
+  result: SeerrSearchResult,
+  candidates: LibraryMatch[],
+): string | null {
+  const type = result.mediaType === "movie" ? "Movie" : "Series";
+  const sameType = candidates.filter((c) => c.type === type);
+  const byId = sameType.find((c) => c.tmdb === String(result.tmdbId));
+  if (byId) return byId.id;
+  const title = result.title.toLowerCase();
+  const byTitle = sameType.find(
+    (c) =>
+      !c.tmdb &&
+      c.name.toLowerCase() === title &&
+      (c.year === null ||
+        result.year === null ||
+        Math.abs(c.year - result.year) <= 1),
+  );
+  return byTitle?.id ?? null;
+}
 
 /** Find which Seerr search results already exist in the Jellyfin library. */
 async function findLibraryMatches(
@@ -29,6 +56,8 @@ async function findLibraryMatches(
     .select({
       id: items.id,
       name: items.name,
+      type: items.type,
+      year: items.productionYear,
       tmdb: sql<string | null>`${items.providerIds}->>'Tmdb'`,
     })
     .from(items)
@@ -104,16 +133,8 @@ export function createSeerrTools({
         }
 
         const matched = await findLibraryMatches(serverId, result.results);
-        const tmdbToItem = new Map(
-          matched.filter((m) => m.tmdb).map((m) => [m.tmdb as string, m.id]),
-        );
-        const nameToItem = new Map(
-          matched.map((m) => [m.name.toLowerCase(), m.id]),
-        );
         const jellyfinIdFor = (r: SeerrSearchResult) =>
-          tmdbToItem.get(String(r.tmdbId)) ??
-          nameToItem.get(r.title.toLowerCase()) ??
-          null;
+          matchLibraryItem(r, matched);
         const isInLibrary = (r: SeerrSearchResult) =>
           r.availabilityStatus === "available" ||
           r.availabilityStatus === "partial" ||

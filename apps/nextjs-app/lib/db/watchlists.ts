@@ -716,7 +716,8 @@ export type ReplaceWatchlistItemsResult =
  * Atomically replace all items in a watchlist the user owns. Existing rows are
  * deleted and re-inserted with sequential positions inside one transaction.
  * Pass `aiTaskId`/`markAi` when an AI task curated the list to stamp
- * provenance (`source: "ai"`, `aiGeneratedAt`, `aiTaskId`).
+ * provenance (`source: "ai"`, `aiGeneratedAt`, `aiTaskId`). Without an
+ * `aiTaskId` the list stays with the task that created it.
  */
 export const replaceWatchlistItems = async ({
   watchlistId,
@@ -786,7 +787,7 @@ export const replaceWatchlistItems = async ({
           ? {
               source: "ai",
               aiGeneratedAt: new Date(),
-              aiTaskId: aiTaskId ?? null,
+              ...(aiTaskId != null ? { aiTaskId } : {}),
             }
           : {}),
       })

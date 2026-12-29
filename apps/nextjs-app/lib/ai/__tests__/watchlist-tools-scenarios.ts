@@ -309,6 +309,73 @@ updatedSets = [];
   assert.ok(updatedSets[0]?.aiGeneratedAt instanceof Date);
 }
 
+// --- a scheduled task only changes lists it created itself ---
+{
+  const ctx = { toolCallId: "t", messages: [] };
+  const taskTools = createWatchlistTools({
+    serverId: 1,
+    userId: "u1",
+    aiTaskId: 7,
+  });
+  const reset = (row: WatchlistRow) => {
+    watchlistRow = row;
+    insertedRows = [];
+    updatedSets = [];
+    deletedWhere = false;
+  };
+  const mutate = [
+    () =>
+      taskTools.replaceWatchlistItems.execute?.(
+        { name: "My List", itemIds: ["a"] },
+        ctx,
+      ),
+    () =>
+      taskTools.addItemsToWatchlist.execute?.(
+        { watchlistId: 5, itemIds: ["a"] },
+        ctx,
+      ),
+    () =>
+      taskTools.removeItemsFromWatchlist.execute?.(
+        { watchlistId: 5, itemIds: ["a"] },
+        ctx,
+      ),
+    () =>
+      taskTools.updateWatchlist.execute?.(
+        { watchlistId: 5, description: "x" },
+        ctx,
+      ),
+    () => taskTools.deleteWatchlist.execute?.({ watchlistId: 5 }, ctx),
+  ];
+  for (const row of [
+    { ...ownedWatchlist },
+    { ...ownedWatchlist, source: "ai", aiTaskId: 8 },
+  ]) {
+    for (const run of mutate) {
+      reset(row);
+      const result = await run();
+      assert.match(String(result?.message), /not created by this automation/i);
+      assert.equal(deletedWhere, false);
+      assert.deepEqual(insertedRows, []);
+      assert.deepEqual(updatedSets, []);
+    }
+  }
+
+  reset({ ...ownedWatchlist, source: "ai", aiTaskId: 7 });
+  const own = await taskTools.replaceWatchlistItems.execute?.(
+    { watchlistId: 5, itemIds: ["a"] },
+    ctx,
+  );
+  assert.equal(own?.ok, true);
+
+  // Editing the list from chat must not take it away from its task.
+  reset({ ...ownedWatchlist, source: "ai", aiTaskId: 7 });
+  await tools.replaceWatchlistItems.execute?.(
+    { watchlistId: 5, itemIds: ["a"] },
+    ctx,
+  );
+  assert.equal("aiTaskId" in (updatedSets[0] ?? {}), false);
+}
+
 // --- replaceWatchlistItems on a non-owned list fails ---
 watchlistRow = { ...ownedWatchlist, userId: "other", isPublic: true };
 {
