@@ -95,7 +95,7 @@ export const resolveWatchlistRef = async ({
   return null;
 };
 
-const summarizeWatchlist = (
+export const summarizeWatchlist = (
   watchlist: Watchlist & { itemCount?: number },
   userId: string,
   aiTaskId?: number | null,
@@ -110,7 +110,10 @@ const summarizeWatchlist = (
   aiGeneratedAt: watchlist.aiGeneratedAt,
   isOwner: watchlist.userId === userId,
   ...(aiTaskId != null
-    ? { managedByThisTask: watchlist.aiTaskId === aiTaskId }
+    ? {
+        managedByThisTask:
+          watchlist.userId === userId && watchlist.aiTaskId === aiTaskId,
+      }
     : {}),
   updatedAt: watchlist.updatedAt,
 });

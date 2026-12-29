@@ -83,9 +83,8 @@ mock.module("@/lib/jellyfin/playlist-sync", () => ({
 const { dedupePreserveOrder, partitionWatchlistItemIds } = await import(
   "../../db/watchlists"
 );
-const { createWatchlistTools, resolveWatchlistRef } = await import(
-  "../watchlist-tools"
-);
+const { createWatchlistTools, resolveWatchlistRef, summarizeWatchlist } =
+  await import("../watchlist-tools");
 
 const ownedWatchlist = {
   id: 5,
@@ -366,6 +365,24 @@ updatedSets = [];
     ctx,
   );
   assert.equal(own?.ok, true);
+
+  // The task runs for every user: another user's public list is not ours.
+  for (const [owner, managed] of [
+    ["u1", true],
+    ["other", false],
+  ] as const) {
+    reset({
+      ...ownedWatchlist,
+      userId: owner,
+      isPublic: true,
+      source: "ai",
+      aiTaskId: 7,
+    });
+    assert.equal(
+      summarizeWatchlist(watchlistRow as never, "u1", 7).managedByThisTask,
+      managed,
+    );
+  }
 
   // Editing the list from chat must not take it away from its task.
   reset({ ...ownedWatchlist, source: "ai", aiTaskId: 7 });
