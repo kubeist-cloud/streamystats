@@ -237,70 +237,113 @@ assert.ok(
 );
 assert.deepEqual(updatedSets, [{ jellyfinPlaylistId: "pl-2" }]);
 
-// --- Jellyfin refuses an API key: changes are made by recreating ---
-const refusing =
-  (current: { name: string; isPublic: boolean; itemIds: string[] }) =>
+// --- Jellyfin refuses an API key: rename in place, recreate for the rest ---
+const jellyfin =
+  (current: {
+    name: string;
+    /** Other users that find the playlist. */
+    seenBy: string[];
+    itemIds: string[];
+    users?: string[];
+    mayRemove?: boolean;
+    broken?: boolean;
+  }) =>
+  // As Jellyfin 12.4 answers an API key: 400 for /Playlists/{id}, and
+  // /Items/{id} only shows what the given user may see.
   (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
-    if (method === "POST" && url.endsWith("/Playlists")) {
+    const path = new URL(url).pathname;
+    const viewer = new URL(url).searchParams.get("userId");
+    if (path === "/Users") {
+      const ids = current.users ?? ["partner", "guest"];
+      return { body: [baseWatchlist.userId, ...ids].map((Id) => ({ Id })) };
+    }
+    if (method === "POST" && path === "/Playlists") {
       return { body: { Id: "pl-new" } };
     }
-    if (method === "DELETE" && url.includes("/Playlists/pl-1/Items")) {
-      return { status: 404 };
-    }
-    if (method === "DELETE") return { status: 204 };
-    if (url.includes("/Playlists/pl-1/Items")) {
+    if (path === "/Playlists/pl-1/Items") {
+      if (method === "DELETE") return { status: current.mayRemove ? 204 : 403 };
       return {
         body: {
           Items: current.itemIds.map((Id) => ({ Id, PlaylistItemId: Id })),
         },
       };
     }
-    if (method === "POST") return { status: 404 };
-    if (url.includes("/Items/pl-1")) return { body: { Name: current.name } };
-    // /Playlists/{id}: an API key only sees public playlists
-    return current.isPublic ? { body: { OpenAccess: true } } : { status: 404 };
+    if (path === "/Items/pl-1" && method !== "GET") return { status: 204 };
+    if (path === "/Items/pl-1" && viewer === baseWatchlist.userId) {
+      return { body: { Name: current.name, Overview: "keep me" } };
+    }
+    if (path === "/Items/pl-1") {
+      if (current.broken) return { status: 500 };
+      return { status: current.seenBy.includes(viewer ?? "") ? 200 : 404 };
+    }
+    return { status: 400 };
   };
 const sequence = (list: Call[]) =>
   list
     .filter((c) => c.method !== "GET")
     .map((c) => `${c.method} ${new URL(c.url).pathname}`);
-const inSync = {
-  name: "Weekend Picks",
-  isPublic: false,
-  itemIds: ["b", "c"],
-};
-watchlistRow = { ...baseWatchlist, jellyfinPlaylistId: "pl-1" };
-
-calls = mockFetch(refusing(inSync));
-await syncWatchlistToJellyfin(1, 7);
-assert.deepEqual(
-  sequence(calls),
-  ["POST /Playlists/pl-1"],
-  "nothing differs, so the playlist keeps its ID",
-);
-
-for (const stale of [
-  { ...inSync, isPublic: true },
-  { ...inSync, name: "Old name" },
-]) {
-  calls = mockFetch(refusing(stale));
+const syncAgainst = async (
+  current: Partial<Parameters<typeof jellyfin>[0]>,
+  isPublic = false,
+) => {
+  watchlistRow = { ...baseWatchlist, jellyfinPlaylistId: "pl-1", isPublic };
+  calls = mockFetch(
+    jellyfin({
+      name: baseWatchlist.name,
+      seenBy: [],
+      itemIds: ["b", "c"],
+      ...current,
+    }),
+  );
   await syncWatchlistToJellyfin(1, 7);
-  assert.deepEqual(sequence(calls), [
-    "POST /Playlists/pl-1",
-    "DELETE /Items/pl-1",
-    "POST /Playlists",
-  ]);
-  assert.partialDeepStrictEqual(calls.at(-1)?.body, { IsPublic: false });
-}
-
-calls = mockFetch(refusing({ ...inSync, itemIds: ["a", "b"] }));
-await syncWatchlistToJellyfin(1, 7);
-assert.deepEqual(sequence(calls), [
-  "DELETE /Playlists/pl-1/Items",
+  return sequence(calls);
+};
+const untouched = ["POST /Playlists/pl-1"];
+const recreated = [
+  "POST /Playlists/pl-1",
   "DELETE /Items/pl-1",
   "POST /Playlists",
+];
+const everyone = ["partner", "guest"];
+
+// in sync: the playlist keeps its ID, and its shares with it
+assert.deepEqual(await syncAgainst({}), untouched);
+assert.deepEqual(await syncAgainst({ seenBy: ["partner"] }), untouched);
+assert.deepEqual(await syncAgainst({ seenBy: everyone }, true), untouched);
+assert.deepEqual(await syncAgainst({ users: [] }, true), untouched);
+
+// a rename keeps the playlist and its other fields
+assert.deepEqual(await syncAgainst({ name: "Old", seenBy: ["partner"] }), [
+  "POST /Playlists/pl-1",
+  "POST /Items/pl-1",
 ]);
+assert.deepEqual(calls.at(-1)?.body, {
+  Name: baseWatchlist.name,
+  Overview: "keep me",
+});
+
+// public in Jellyfin, private here
+assert.deepEqual(await syncAgainst({ seenBy: everyone }), recreated);
+assert.partialDeepStrictEqual(calls.at(-1)?.body, { IsPublic: false });
+assert.equal("Users" in Object(calls.at(-1)?.body), false);
+// the other way round
+assert.deepEqual(await syncAgainst({ seenBy: ["partner"] }, true), recreated);
+assert.partialDeepStrictEqual(calls.at(-1)?.body, { IsPublic: true });
+
+// no clear answer: only a private list is made anew
+assert.deepEqual(await syncAgainst({ broken: true }), recreated);
+assert.deepEqual(await syncAgainst({ broken: true }, true), untouched);
+
+// contents that may not be changed: people it is shared with keep it
+assert.deepEqual(
+  await syncAgainst({ itemIds: ["a", "b"], seenBy: ["partner"] }),
+  ["DELETE /Playlists/pl-1/Items", "DELETE /Items/pl-1", "POST /Playlists"],
+);
+assert.partialDeepStrictEqual(calls.at(-1)?.body, {
+  Ids: ["b", "c"],
+  Users: [{ UserId: "partner", CanEdit: false }],
+});
 
 // --- a watchlist deleted during the sync leaves no playlist behind ---
 watchlistRow = { ...baseWatchlist };

@@ -10,6 +10,7 @@ import {
   userExternalGroups,
 } from "@streamystats/database";
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { effectiveBaseUrl } from "@/lib/ai/endpoint";
 import type { ChatProvider } from "@/lib/ai/providers";
 
 export type AiProviderPublic = Omit<AiProvider, "apiKey"> & {
@@ -40,18 +41,17 @@ function slugify(name: string): string {
   return slug || "provider";
 }
 
-const normalizeBaseUrl = (url: string | null | undefined) =>
-  (url ?? "").trim().replace(/\/+$/, "");
-
 /** Whether an update points a provider at another service or address. */
 export function movesToOtherEndpoint(
   current: Pick<AiProvider, "provider" | "baseUrl">,
   next: { provider?: string; baseUrl?: string | null },
 ): boolean {
+  const provider = next.provider ?? current.provider;
+  const baseUrl = next.baseUrl === undefined ? current.baseUrl : next.baseUrl;
   return (
-    (next.provider !== undefined && next.provider !== current.provider) ||
-    (next.baseUrl !== undefined &&
-      normalizeBaseUrl(next.baseUrl) !== normalizeBaseUrl(current.baseUrl))
+    provider !== current.provider ||
+    effectiveBaseUrl(provider, baseUrl) !==
+      effectiveBaseUrl(current.provider, current.baseUrl)
   );
 }
 

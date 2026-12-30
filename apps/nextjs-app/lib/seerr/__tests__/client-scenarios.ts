@@ -214,6 +214,37 @@ assert.equal(matchSeerrUser([{ id: 8 }], { jellyfinUserId: null }), null);
   assert.equal(JSON.parse(String(calls[0].init?.body)).seasons, "all");
 }
 
+// details tell which seasons are missing
+{
+  mockFetch(() => ({
+    body: {
+      id: 9,
+      name: "Show",
+      seasons: [1, 2, 3, 4].map((seasonNumber) => ({ seasonNumber })),
+      mediaInfo: {
+        status: 4,
+        seasons: [
+          { seasonNumber: 1, status: 5 },
+          { seasonNumber: 2, status: 3 },
+        ],
+        requests: [
+          { id: 1, status: 1, seasons: [{ seasonNumber: 3 }] },
+          { id: 2, status: 3, seasons: [{ seasonNumber: 4 }] },
+        ],
+      },
+    },
+  }));
+  const details = await client().getMediaDetails({
+    mediaType: "tv",
+    tmdbId: 9,
+  });
+  assert.ok(details.ok);
+  assert.deepEqual(
+    details.data.seasons?.map((s) => s.availabilityStatus),
+    ["available", "processing", "pending", "not_available"],
+  );
+}
+
 // movies omit seasons
 {
   const calls = mockFetch(() => ({ body: { id: 1, status: 1 } }));

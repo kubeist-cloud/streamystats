@@ -37,11 +37,14 @@ test("item links reach the custom chat renderer with their ID and label", () => 
   expect(html).not.toContain("[blocked]");
 });
 
-test("seerr request links reach the custom chat renderer", () => {
-  const html = renderMarkdown("[Dune](seerr://movie/438631)");
-  expect(html).toContain('href="seerr://movie/438631"');
-  expect(html).not.toContain("[blocked]");
-});
+test.each(["seerr://movie/438631", "watchlist://42"])(
+  "%s reaches the custom chat renderer",
+  (url) => {
+    const html = renderMarkdown(`[Link](${url})`);
+    expect(html).toContain(`href="${url}"`);
+    expect(html).not.toContain("[blocked]");
+  },
+);
 
 test("does not allow seerr URLs as image sources", () => {
   const html = renderMarkdown("![Poster](seerr://movie/438631)");

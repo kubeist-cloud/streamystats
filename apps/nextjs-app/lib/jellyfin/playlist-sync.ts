@@ -7,6 +7,8 @@ import { getServerWithSecrets } from "@/lib/db/server";
 import { jellyfinHeaders } from "@/lib/jellyfin-auth";
 import { getInternalUrl } from "@/lib/server-url";
 
+type SyncedWatchlist = Watchlist & { jellyfinPlaylistId: string };
+
 const JELLYFIN_TIMEOUT_MS = 10_000;
 const PLAYLIST_ITEM_CHUNK = 50;
 
@@ -48,6 +50,7 @@ const createJellyfinPlaylist = async (
   server: Server,
   watchlist: Watchlist,
   itemIds: string[],
+  viewerIds: string[] = [],
 ): Promise<string | null> => {
   const res = await jellyfinFetch(server, "/Playlists", {
     method: "POST",
@@ -57,6 +60,9 @@ const createJellyfinPlaylist = async (
       UserId: watchlist.userId,
       MediaType: "Video",
       IsPublic: watchlist.isPublic,
+      ...(viewerIds.length > 0 && {
+        Users: viewerIds.map((UserId) => ({ UserId, CanEdit: false })),
+      }),
     }),
   });
 
@@ -114,51 +120,92 @@ const deletePlaylistItem = async (
   return true;
 };
 
+const viewPlaylistAs = (server: Server, playlistId: string, userId: string) =>
+  jellyfinFetch(
+    server,
+    `/Items/${encodeURIComponent(playlistId)}?userId=${encodeURIComponent(userId)}`,
+  );
+
 /**
- * Jellyfin only lets the owner or an editor change a playlist, and an API key
- * is neither. It may delete one and create one for a user, so changes that
- * are refused are made that way. The old one goes first: a playlist that
- * should be private must not stay visible.
+ * Who can see a playlist. An API key cannot read its visibility or shares
+ * (/Playlists/{id} wants a user), so this looks as each of the other users:
+ * all of them find a public playlist, only those it is shared with find a
+ * private one. Null when Jellyfin gives no clear answer.
+ */
+const getPlaylistAudience = async (
+  server: Server,
+  watchlist: SyncedWatchlist,
+): Promise<{ isPublic: boolean; viewerIds: string[] } | null> => {
+  const res = await jellyfinFetch(server, "/Users");
+  if (!res.ok) return null;
+  const otherIds = ((await res.json()) as { Id: string }[])
+    .map((user) => user.Id)
+    .filter((id) => id !== watchlist.userId);
+  // Nobody to hide it from.
+  if (otherIds.length === 0) {
+    return { isPublic: watchlist.isPublic, viewerIds: [] };
+  }
+  const statuses = await Promise.all(
+    otherIds.map(
+      async (id) =>
+        (await viewPlaylistAs(server, watchlist.jellyfinPlaylistId, id)).status,
+    ),
+  );
+  if (statuses.some((status) => status !== 200 && status !== 404)) return null;
+  const viewerIds = otherIds.filter((_, i) => statuses[i] === 200);
+  const isPublic = viewerIds.length === otherIds.length;
+  return { isPublic, viewerIds: isPublic ? [] : viewerIds };
+};
+
+/**
+ * Replaces the playlist by a new one owned by the same user, for changes that
+ * Jellyfin refuses to an API key. The old one goes first: a playlist that
+ * should be private must not stay visible. People it was shared with keep
+ * seeing it; whether they could edit it cannot be read, so that is lost.
  */
 const recreateJellyfinPlaylist = async (
   server: Server,
-  watchlist: Watchlist & { jellyfinPlaylistId: string },
+  watchlist: SyncedWatchlist,
   itemIds: string[],
+  viewerIds: string[],
 ): Promise<boolean> => {
   if (!(await deletePlaylistItem(server, watchlist.jellyfinPlaylistId))) {
     return false;
   }
-  return (await createJellyfinPlaylist(server, watchlist, itemIds)) != null;
+  return (
+    (await createJellyfinPlaylist(server, watchlist, itemIds, viewerIds)) !=
+    null
+  );
 };
 
-/**
- * Whether name and visibility in Jellyfin already match the watchlist. An API
- * key only finds public playlists through /Playlists/{id}; the caller has just
- * listed the items, so "not found" means private here.
- */
-const playlistMetadataMatches = async (
+/** Renames through the item editor, which does accept an API key. */
+const renamePlaylistItem = async (
   server: Server,
-  watchlist: Watchlist & { jellyfinPlaylistId: string },
-): Promise<boolean> => {
-  const id = encodeURIComponent(watchlist.jellyfinPlaylistId);
-  const [playlistRes, itemRes] = await Promise.all([
-    jellyfinFetch(server, `/Playlists/${id}`),
-    jellyfinFetch(
+  watchlist: SyncedWatchlist,
+): Promise<void> => {
+  const res = await viewPlaylistAs(
+    server,
+    watchlist.jellyfinPlaylistId,
+    watchlist.userId,
+  );
+  // The editor clears every field that is left out, so send all of them back.
+  const item = res.ok ? ((await res.json()) as { Name?: string }) : null;
+  if (item?.Name === watchlist.name) return;
+  const renameRes =
+    item &&
+    (await jellyfinFetch(
       server,
-      `/Items/${id}?userId=${encodeURIComponent(watchlist.userId)}`,
-    ),
-  ]);
-  if ((!playlistRes.ok && playlistRes.status !== 404) || !itemRes.ok) {
-    throw new Error(
-      `Jellyfin returned ${playlistRes.status}/${itemRes.status} reading playlist ${watchlist.jellyfinPlaylistId}`,
+      `/Items/${encodeURIComponent(watchlist.jellyfinPlaylistId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ ...item, Name: watchlist.name }),
+      },
+    ));
+  if (!renameRes?.ok) {
+    console.error(
+      `[playlist-sync] Jellyfin returned ${(renameRes ?? res).status} renaming playlist ${watchlist.jellyfinPlaylistId}`,
     );
   }
-  const isPublic = playlistRes.ok
-    ? ((await playlistRes.json()) as { OpenAccess?: boolean }).OpenAccess ===
-      true
-    : false;
-  const { Name } = (await itemRes.json()) as { Name?: string };
-  return isPublic === watchlist.isPublic && Name === watchlist.name;
 };
 
 /**
@@ -169,7 +216,7 @@ const playlistMetadataMatches = async (
  */
 const updateJellyfinPlaylist = async (
   server: Server,
-  watchlist: Watchlist & { jellyfinPlaylistId: string },
+  watchlist: SyncedWatchlist,
   itemIds: string[],
 ): Promise<boolean> => {
   const playlistId = watchlist.jellyfinPlaylistId;
@@ -213,7 +260,13 @@ const updateJellyfinPlaylist = async (
       );
       if (!res.ok) {
         // Jellyfin 10.10 refuses this for API keys.
-        return await recreateJellyfinPlaylist(server, watchlist, itemIds);
+        const audience = await getPlaylistAudience(server, watchlist);
+        return await recreateJellyfinPlaylist(
+          server,
+          watchlist,
+          itemIds,
+          audience?.viewerIds ?? [],
+        );
       }
     }
     for (const chunk of chunks(itemIds, PLAYLIST_ITEM_CHUNK)) {
@@ -243,10 +296,23 @@ const updateJellyfinPlaylist = async (
       }),
     },
   );
-  if (!metaRes.ok && !(await playlistMetadataMatches(server, watchlist))) {
-    return await recreateJellyfinPlaylist(server, watchlist, itemIds);
-  }
+  if (metaRes.ok) return true;
 
+  // Refused, as usual for an API key.
+  const audience = await getPlaylistAudience(server, watchlist);
+  // Without a clear answer only a private list is recreated: better a new
+  // playlist than one that is still public.
+  if (
+    audience ? audience.isPublic !== watchlist.isPublic : !watchlist.isPublic
+  ) {
+    return await recreateJellyfinPlaylist(
+      server,
+      watchlist,
+      itemIds,
+      audience?.viewerIds ?? [],
+    );
+  }
+  await renamePlaylistItem(server, watchlist);
   return true;
 };
 

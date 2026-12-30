@@ -33,6 +33,7 @@ export interface SeerrMediaDetails extends SeerrSearchResult {
     seasonNumber: number;
     name: string | null;
     episodeCount: number;
+    availabilityStatus: SeerrAvailabilityStatus;
   }[];
   requests: { id: number; status: number }[];
 }
@@ -357,7 +358,13 @@ export const createSeerrClient = (config: SeerrClientConfig): SeerrClient => {
           }[];
           mediaInfo?: {
             status?: number;
-            requests?: { id: number; status: number }[];
+            seasons?: { seasonNumber?: number; status?: number }[];
+            requests?: {
+              id: number;
+              status: number;
+              is4k?: boolean;
+              seasons?: { seasonNumber?: number }[];
+            }[];
           } | null;
         }
       >(`/api/v1/${mediaType}/${tmdbId}`);
@@ -377,6 +384,23 @@ export const createSeerrClient = (config: SeerrClientConfig): SeerrClient => {
         };
       }
 
+      const { mediaInfo } = result.data;
+      const seasonStatus = (seasonNumber: number): SeerrAvailabilityStatus => {
+        const status = mapAvailabilityStatus(
+          mediaInfo?.seasons?.find((s) => s.seasonNumber === seasonNumber)
+            ?.status,
+        );
+        // Seasons of a request that still waits for approval (1) or was just
+        // approved (2) can be missing from mediaInfo.seasons.
+        const requested = mediaInfo?.requests?.some(
+          (r) =>
+            !r.is4k &&
+            (r.status === 1 || r.status === 2) &&
+            r.seasons?.some((s) => s.seasonNumber === seasonNumber),
+        );
+        return status === "not_available" && requested ? "pending" : status;
+      };
+
       return {
         ok: true,
         data: {
@@ -395,8 +419,12 @@ export const createSeerrClient = (config: SeerrClientConfig): SeerrClient => {
               seasonNumber: s.seasonNumber,
               name: s.name ?? null,
               episodeCount: s.episodeCount ?? 0,
+              availabilityStatus: seasonStatus(s.seasonNumber),
             })),
-          requests: result.data.mediaInfo?.requests ?? [],
+          requests: (mediaInfo?.requests ?? []).map(({ id, status }) => ({
+            id,
+            status,
+          })),
         },
       };
     },

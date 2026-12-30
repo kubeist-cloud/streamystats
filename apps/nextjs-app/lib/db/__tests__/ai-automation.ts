@@ -101,6 +101,15 @@ describe.skipIf(!testUrl)("AI providers, automations and watchlists", () => {
     expect(await storedKey(providerId)).toBe("again");
     await update({ provider: "gemini" });
     expect(await storedKey(providerId)).toBeNull();
+    // Two spellings of one Anthropic address.
+    const anthropic = "https://api.anthropic.com";
+    await update({ provider: "anthropic", baseUrl: anthropic, apiKey: "a" });
+    await update({ baseUrl: `${anthropic}/v1` });
+    expect(await storedKey(providerId)).toBe("a");
+    await update({ baseUrl: null });
+    expect(await storedKey(providerId)).toBe("a");
+    await update({ baseUrl: "https://proxy.example" });
+    expect(await storedKey(providerId)).toBeNull();
   });
 
   test("group rules only accept providers of their own server", async () => {

@@ -72,6 +72,12 @@ DATABASE_URL=postgresql://${DB_NAME}:${DB_PASS}@localhost:5432/${DB_NAME}
 TZ=UTC
 EOF
 
+# Shared by the web app and the job server, which use it to call each other.
+cat > /opt/streamystats/etc/internal.env << EOF
+INTERNAL_API_KEY=$(openssl rand -hex 32)
+EOF
+chmod 600 /opt/streamystats/etc/internal.env
+
 cat > /opt/streamystats/etc/job-server.env << EOF
 HOST=localhost
 PORT=3005
@@ -85,6 +91,12 @@ JOB_SERVER_URL=http://localhost:3005
 SESSION_SECRET="$(openssl rand -hex 64)"
 EOF
 ```
+
+**Upgrading an older install:** create `internal.env` as above, `chown` it to
+`streamystats`, add `EnvironmentFile=/opt/streamystats/etc/internal.env` to
+both the job-server and the nextjs-app unit, then run `systemctl daemon-reload`
+and restart both. Without the key, AI automations and the manual Authentik sync
+are refused.
 
 ### Running with systemd
 ```bash
@@ -131,6 +143,7 @@ After=postgresql@15-main.service
 
 [Service]
 EnvironmentFile=/opt/streamystats/etc/db.env
+EnvironmentFile=/opt/streamystats/etc/internal.env
 EnvironmentFile=/opt/streamystats/etc/job-server.env
 Environment=PATH=/usr/bin:/bin:/usr/local/bin
 Environment=NODE_ENV=production
@@ -159,6 +172,7 @@ Requires=streamystats-job-server.service
 
 [Service]
 EnvironmentFile=/opt/streamystats/etc/db.env
+EnvironmentFile=/opt/streamystats/etc/internal.env
 EnvironmentFile=/opt/streamystats/etc/nextjs-app.env
 Environment=PATH=/usr/bin:/bin:/usr/local/bin
 Environment=NODE_ENV=production
