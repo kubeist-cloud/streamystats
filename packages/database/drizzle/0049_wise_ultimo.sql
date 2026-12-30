@@ -1,0 +1,1 @@
+ALTER TABLE "watchlists" ADD COLUMN "jellyfin_playlist_id" text;

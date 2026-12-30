@@ -28,6 +28,15 @@ import {
   SECURITY_SYNC_JOB_NAME,
 } from "./security-sync-job";
 import {
+  syncAuthentikGroupsForServer,
+  AUTHENTIK_JOB_NAMES,
+} from "./authentik-sync-job";
+import {
+  aiTaskDispatchWorker,
+  aiTaskRunUserWorker,
+  AI_TASK_JOB_NAMES,
+} from "./ai-task-scheduler";
+import {
   schedulerMaintenanceWorker,
   SCHEDULER_MAINTENANCE_JOB_NAME,
 } from "./scheduler-maintenance";
@@ -132,6 +141,9 @@ async function createQueues(boss: PgBoss) {
     BACKFILL_JOB_NAMES.BACKFILL_JELLYFIN_IDS,
     INFER_WATCHTIME_JOB_NAME,
     SCHEDULER_MAINTENANCE_JOB_NAME,
+    AUTHENTIK_JOB_NAMES.SYNC_GROUPS,
+    AI_TASK_JOB_NAMES.DISPATCH,
+    AI_TASK_JOB_NAMES.RUN_USER,
   ];
 
   for (const name of queueNames) {
@@ -176,6 +188,18 @@ async function registerJobHandlers(boss: PgBoss) {
 
   // Register scheduler maintenance job
   await boss.work(SCHEDULER_MAINTENANCE_JOB_NAME, DEFAULT_WORK_OPTIONS, firstJob(schedulerMaintenanceWorker));
+
+  // Register authentik group sync job
+  await boss.work(AUTHENTIK_JOB_NAMES.SYNC_GROUPS, DEFAULT_WORK_OPTIONS, firstJob(syncAuthentikGroupsForServer));
+
+  // Register scheduled AI task jobs. RUN_USER is capped at 2 concurrent
+  // executions so scheduled AI runs don't swamp the LLM provider.
+  await boss.work(AI_TASK_JOB_NAMES.DISPATCH, DEFAULT_WORK_OPTIONS, firstJob(aiTaskDispatchWorker));
+  await boss.work(
+    AI_TASK_JOB_NAMES.RUN_USER,
+    { ...DEFAULT_WORK_OPTIONS, localConcurrency: 2 },
+    firstJob(aiTaskRunUserWorker)
+  );
 
   console.log("[pg-boss] All job handlers registered successfully");
 }

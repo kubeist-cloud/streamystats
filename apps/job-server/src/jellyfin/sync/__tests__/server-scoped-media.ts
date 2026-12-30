@@ -92,21 +92,13 @@ describe.skipIf(!testUrl)("server-scoped media identities", () => {
 			);
 		}
 		await migrate(db, { migrationsFolder: migrationDirectory });
-		upgradeServers = await db
-			.insert(servers)
-			.values([
-				{
-					name: "Upgrade A",
-					url: "http://upgrade-a.invalid",
-					apiKey: "test-only",
-				},
-				{
-					name: "Upgrade B",
-					url: "http://upgrade-b.invalid",
-					apiKey: "test-only",
-				},
-			])
-			.returning();
+		// Plain SQL: the current schema has columns this old database lacks.
+		upgradeServers = (await db.execute(sql`
+			INSERT INTO servers (name, url, api_key) VALUES
+				('Upgrade A', 'http://upgrade-a.invalid', 'test-only'),
+				('Upgrade B', 'http://upgrade-b.invalid', 'test-only')
+			RETURNING id, name, url
+		`)) as unknown as typeof upgradeServers;
 		const [a, b] = upgradeServers;
 		if (!a || !b) throw new Error("Missing upgrade fixtures");
 		// This is the state left by a library/item overwritten by server B.
@@ -142,14 +134,11 @@ describe.skipIf(!testUrl)("server-scoped media identities", () => {
 			personId: "person",
 			type: "Actor",
 		});
-		const [list] = await db
-			.insert(watchlists)
-			.values({
-				serverId: a.id,
-				userId: "fixture-user",
-				name: "Preserved list",
-			})
-			.returning();
+		const [list] = await db.execute<{ id: number }>(sql`
+			INSERT INTO watchlists (server_id, user_id, name)
+			VALUES (${a.id}, 'fixture-user', 'Preserved list')
+			RETURNING id
+		`);
 		if (!list) throw new Error("Missing watchlist fixture");
 		await db.execute(
 			sql`INSERT INTO watchlist_items (watchlist_id, item_id) VALUES (${list.id}, 'upgrade-item')`,

@@ -7,11 +7,13 @@ import {
   Megaphone,
   MoreHorizontal,
   Pencil,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
+import { FormattedDate } from "@/components/FormattedDate";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -106,6 +108,25 @@ export function WatchlistHeader({
               <Badge variant="outline" className="capitalize">
                 Sort: {watchlist.defaultSortOrder}
               </Badge>
+              {watchlist.source === "ai" && (
+                <Badge
+                  variant="outline"
+                  className="gap-1 text-primary border-primary/30"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  AI Curated
+                  {watchlist.aiGeneratedAt && (
+                    <>
+                      {" · "}
+                      <FormattedDate
+                        date={watchlist.aiGeneratedAt}
+                        relative
+                        fallback=""
+                      />
+                    </>
+                  )}
+                </Badge>
+              )}
               {(watchlist as { isPromoted?: boolean }).isPromoted && (
                 <Badge variant="default" className="gap-1">
                   <Megaphone className="w-3 h-3" />

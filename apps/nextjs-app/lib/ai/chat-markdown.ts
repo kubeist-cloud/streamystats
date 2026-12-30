@@ -1,7 +1,7 @@
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import { defaultRehypePlugins, type StreamdownProps } from "streamdown";
 
-// Keep Streamdown's filters, allowing item links to reach the chat card renderer.
+// Keep Streamdown's filters, allowing item, request and watchlist links to reach the chat card renderer.
 const chatSanitizePlugin: NonNullable<
   StreamdownProps["rehypePlugins"]
 >[number] = [
@@ -10,7 +10,12 @@ const chatSanitizePlugin: NonNullable<
     ...defaultSchema,
     protocols: {
       ...defaultSchema.protocols,
-      href: [...(defaultSchema.protocols?.href ?? []), "item"],
+      href: [
+        ...(defaultSchema.protocols?.href ?? []),
+        "item",
+        "seerr",
+        "watchlist",
+      ],
     },
   },
 ];

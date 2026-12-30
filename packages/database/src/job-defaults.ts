@@ -16,6 +16,7 @@ export const CRON_JOB_KEYS = [
   "old-job-cleanup",
   "full-sync",
   "deleted-items-cleanup",
+  "authentik-group-sync",
 ] as const;
 
 export const INTERVAL_JOB_KEYS = ["session-polling"] as const;
@@ -135,6 +136,14 @@ export const JOB_DEFAULTS: Record<JobKey, JobDefaultConfig> = {
     description: "Removes items that were deleted from Jellyfin",
     defaultCron: "0 * * * *",
     category: "maintenance",
+  },
+  "authentik-group-sync": {
+    key: "authentik-group-sync",
+    type: "cron",
+    label: "Authentik Group Sync",
+    description: "Syncs authentik group memberships for AI provider routing",
+    defaultCron: "*/15 * * * *",
+    category: "sync",
   },
   "session-polling": {
     key: "session-polling",

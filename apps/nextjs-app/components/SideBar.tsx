@@ -6,6 +6,7 @@ import {
   ActivitySquare,
   BarChart3,
   BookOpen,
+  Bot,
   Calendar,
   CalendarDays,
   Clock,
@@ -15,6 +16,7 @@ import {
   type LucideIcon,
   MessageSquare,
   Monitor,
+  Plug,
   RefreshCw,
   Settings,
   Shield,
@@ -22,6 +24,7 @@ import {
   TrendingUp,
   User as UserIcon,
   Users,
+  Wand2,
 } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -142,6 +145,16 @@ const settings_items = [
     icon: MessageSquare,
   },
   {
+    title: "AI Tasks",
+    url: "/settings/ai-tasks",
+    icon: Bot,
+  },
+  {
+    title: "Integrations",
+    url: "/settings/integrations",
+    icon: Plug,
+  },
+  {
     title: "Backup & Import",
     url: "/settings/backup-and-import",
     icon: BookOpen,
@@ -260,6 +273,11 @@ export const SideBar: React.FC<Props> = ({
         title: "Watchlists",
         url: "/watchlists",
         icon: ListVideo,
+      },
+      {
+        title: "Automations",
+        url: "/ai-tasks",
+        icon: Wand2,
       },
       {
         title: "Wrapped",

@@ -1,5 +1,16 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
+import { resolveChatProviderForUser } from "@/lib/ai/resolve-provider";
+import {
+  createAiProvider,
+  deleteAiProvider,
+  type GroupRuleInput,
+  getAiProviderWithSecret,
+  replaceGroupRulesForServer,
+  saveAuthentikConfig,
+  updateAiProvider,
+} from "@/lib/db/ai-providers";
 import {
   type ChatAIConfig,
   type ChatProvider,
@@ -9,6 +20,7 @@ import {
   testChatConnection as testChatConnectionDb,
 } from "@/lib/db/server";
 import { isUserAdmin } from "@/lib/db/users";
+import { postToJobServer } from "@/lib/job-server";
 
 export type { ChatAIConfig, ChatProvider };
 
@@ -52,4 +64,158 @@ export async function testChatConnectionAction(
     }
   }
   return await testChatConnectionDb({ config });
+}
+
+export interface AiProviderInput {
+  name: string;
+  slug?: string;
+  provider: ChatProvider;
+  baseUrl?: string | null;
+  apiKey?: string | null;
+  model: string;
+  isDefault?: boolean;
+  enabled?: boolean;
+  maxTokens?: number | null;
+}
+
+export async function createAiProviderAction(
+  serverId: number,
+  input: AiProviderInput,
+) {
+  const isAdmin = await isUserAdmin(serverId);
+  if (!isAdmin) {
+    throw new Error("Admin privileges required");
+  }
+  // The authorized ID goes last: `input` comes from the client.
+  const created = await createAiProvider({ ...input, serverId });
+  revalidatePath(`/servers/${serverId}/settings/chat`);
+  return created;
+}
+
+export async function updateAiProviderAction(
+  serverId: number,
+  providerId: number,
+  input: Partial<AiProviderInput>,
+) {
+  const isAdmin = await isUserAdmin(serverId);
+  if (!isAdmin) {
+    throw new Error("Admin privileges required");
+  }
+  // The authorized IDs go last: `input` comes from the client.
+  const updated = await updateAiProvider({ ...input, serverId, providerId });
+  if (!updated) {
+    throw new Error("Provider not found");
+  }
+  revalidatePath(`/servers/${serverId}/settings/chat`);
+  return updated;
+}
+
+export async function deleteAiProviderAction(
+  serverId: number,
+  providerId: number,
+) {
+  const isAdmin = await isUserAdmin(serverId);
+  if (!isAdmin) {
+    throw new Error("Admin privileges required");
+  }
+  const deleted = await deleteAiProvider({ serverId, providerId });
+  if (!deleted) {
+    throw new Error("Provider not found");
+  }
+  revalidatePath(`/servers/${serverId}/settings/chat`);
+}
+
+export async function testAiProviderAction(
+  serverId: number,
+  providerId: number,
+): Promise<{ success: boolean; message: string }> {
+  const isAdmin = await isUserAdmin(serverId);
+  if (!isAdmin) {
+    throw new Error("Admin privileges required");
+  }
+  const provider = await getAiProviderWithSecret({ serverId, providerId });
+  if (!provider) {
+    return { success: false, message: "Provider not found" };
+  }
+  return await testChatConnectionDb({
+    config: {
+      provider: provider.provider as ChatProvider,
+      baseUrl: provider.baseUrl ?? "",
+      apiKey: provider.apiKey ?? undefined,
+      model: provider.model,
+    },
+  });
+}
+
+export async function saveGroupRulesAction(
+  serverId: number,
+  rules: GroupRuleInput[],
+) {
+  const isAdmin = await isUserAdmin(serverId);
+  if (!isAdmin) {
+    throw new Error("Admin privileges required");
+  }
+  const replaced = await replaceGroupRulesForServer({ serverId, rules });
+  revalidatePath(`/servers/${serverId}/settings/chat`);
+  return replaced;
+}
+
+export async function saveAuthentikConfigAction(
+  serverId: number,
+  config: {
+    authentikUrl: string | null;
+    apiToken?: string | null;
+    syncEnabled: boolean;
+  },
+) {
+  const isAdmin = await isUserAdmin(serverId);
+  if (!isAdmin) {
+    throw new Error("Admin privileges required");
+  }
+  await saveAuthentikConfig({ ...config, serverId });
+  revalidatePath(`/servers/${serverId}/settings/chat`);
+}
+
+export async function triggerAuthentikSyncAction(
+  serverId: number,
+): Promise<{ success: boolean; message: string }> {
+  const isAdmin = await isUserAdmin(serverId);
+  if (!isAdmin) {
+    throw new Error("Admin privileges required");
+  }
+
+  const result = await postToJobServer("/api/jobs/trigger-authentik-sync", {
+    serverId,
+  });
+  return result.ok
+    ? { success: true, message: "Authentik group sync queued" }
+    : { success: false, message: "Failed to trigger authentik sync" };
+}
+
+/**
+ * Admin preview: which provider would this user resolve to?
+ */
+export async function previewUserProviderAction(
+  serverId: number,
+  userId: string,
+): Promise<{
+  name: string;
+  model: string;
+  source: string;
+  matchedGroup: string | null;
+} | null> {
+  const isAdmin = await isUserAdmin(serverId);
+  if (!isAdmin) {
+    throw new Error("Admin privileges required");
+  }
+  const resolved = await resolveChatProviderForUser({ serverId, userId });
+  if (!resolved) {
+    return null;
+  }
+  return {
+    name: resolved.name,
+    model: resolved.model,
+    source: resolved.source,
+    matchedGroup: resolved.matchedGroup,
+  };
 }

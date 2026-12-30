@@ -25,6 +25,12 @@ export {
 
 export { TIMEOUT_CONFIG } from "./config";
 
+export {
+  syncAuthentikGroupsForServer,
+  mapAuthentikMemberships,
+  AUTHENTIK_JOB_NAMES,
+} from "./authentik-sync-job";
+
 // Export Jellyfin sync workers from the original location
 export {
   jellyfinSyncWorker,

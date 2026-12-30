@@ -7,6 +7,7 @@ import { z } from "zod/v4";
 import { deleteServer as deleteServerFromDb } from "@/lib/db/server";
 import { isUserAdmin } from "@/lib/db/users";
 import { jellyfinHeaders } from "@/lib/jellyfin-auth";
+import { postToJobServer } from "@/lib/job-server";
 
 const deleteServerSchema = z.object({
   serverId: z.number().int().positive(),
@@ -248,6 +249,17 @@ export async function updateServerTimezoneAction(
       .update(servers)
       .set({ timezone: parsed.data.timezone, updatedAt: new Date() })
       .where(eq(servers.id, parsed.data.serverId));
+
+    // AI tasks without a timezone of their own follow the server's.
+    const synced = await postToJobServer(
+      "/api/jobs/ai-tasks/sync-schedules",
+      {},
+    );
+    if (!synced.ok) {
+      console.error(
+        "Server action - AI task schedules keep the old timezone until the job server restarts",
+      );
+    }
 
     revalidatePath(`/servers/${parsed.data.serverId}`);
 

@@ -1,7 +1,15 @@
 "use client";
 
 import type { Item } from "@streamystats/database";
-import { ChevronRight, Film, Globe, Lock, Megaphone, Tv } from "lucide-react";
+import {
+  ChevronRight,
+  Film,
+  Globe,
+  Lock,
+  Megaphone,
+  Sparkles,
+  Tv,
+} from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -153,6 +161,15 @@ export function WatchlistCard({
                   className="text-xs font-medium px-2.5 py-0.5 text-muted-foreground border-border/50"
                 >
                   Shared
+                </Badge>
+              )}
+              {watchlist.source === "ai" && (
+                <Badge
+                  variant="outline"
+                  className="text-xs font-medium px-2.5 py-0.5 gap-1 text-primary border-primary/30"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  AI Curated
                 </Badge>
               )}
               {(watchlist as { isPromoted?: boolean }).isPromoted && (

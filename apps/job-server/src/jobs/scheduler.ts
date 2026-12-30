@@ -14,6 +14,8 @@ import { GEOLOCATION_JOB_NAMES } from "./geolocation-jobs";
 import { BACKFILL_JOB_NAMES } from "./server-jobs";
 import { cancelJobsByName } from "../routes/jobs/utils";
 import { SCHEDULER_MAINTENANCE_JOB_NAME } from "./scheduler-maintenance";
+import { AUTHENTIK_JOB_NAMES } from "./authentik-sync-job";
+import { syncAiTaskSchedules } from "./ai-task-scheduler";
 
 interface ServerJobConfig {
   cronExpression: string | null;
@@ -83,6 +85,11 @@ const SCHEDULER_JOB_CONFIG: Record<JobKey, {
     pgBossName: GEOLOCATION_JOB_NAMES.CALCULATE_FINGERPRINTS,
     buildData: (serverId) => ({ serverId }),
     sendOptions: SEND_OPTIONS.MEDIUM,
+  },
+  "authentik-group-sync": {
+    pgBossName: AUTHENTIK_JOB_NAMES.SYNC_GROUPS,
+    buildData: (serverId) => ({ serverId }),
+    sendOptions: SEND_OPTIONS.STANDARD,
   },
   "deleted-items-cleanup": null,
   "job-cleanup": null,
@@ -197,6 +204,13 @@ class SyncScheduler {
 
     // Also schedule global jobs (job-cleanup, old-job-cleanup)
     await this.scheduleGlobalJobs();
+
+    // Sync dynamic per-task pg-boss schedules for scheduled AI tasks
+    try {
+      await syncAiTaskSchedules(boss);
+    } catch (error) {
+      console.error("[scheduler] failed to sync AI task schedules", error);
+    }
   }
 
   /**

@@ -12,10 +12,15 @@ import type { ServerPublic } from "@/lib/types";
 
 type ServerPublicSelectRow = Omit<
   ServerPublic,
-  "hasChatApiKey" | "hasEmbeddingApiKey"
+  | "hasChatApiKey"
+  | "hasEmbeddingApiKey"
+  | "hasAuthentikApiToken"
+  | "hasSeerrApiKey"
 > & {
   embeddingApiKey: string | null;
   chatApiKey: string | null;
+  authentikApiToken: string | null;
+  seerrApiKey: string | null;
 };
 
 const SERVER_PUBLIC_SELECT = {
@@ -39,6 +44,12 @@ const SERVER_PUBLIC_SELECT = {
   chatProvider: servers.chatProvider,
   chatBaseUrl: servers.chatBaseUrl,
   chatModel: servers.chatModel,
+  authentikUrl: servers.authentikUrl,
+  authentikSyncEnabled: servers.authentikSyncEnabled,
+  authentikLastSyncedAt: servers.authentikLastSyncedAt,
+  seerrUrl: servers.seerrUrl,
+  seerrInternalUrl: servers.seerrInternalUrl,
+  seerrEnabled: servers.seerrEnabled,
   syncStatus: servers.syncStatus,
   syncProgress: servers.syncProgress,
   syncError: servers.syncError,
@@ -54,14 +65,30 @@ const SERVER_PUBLIC_SELECT = {
   // Select secrets only to compute boolean flags; never return them to callers
   embeddingApiKey: servers.embeddingApiKey,
   chatApiKey: servers.chatApiKey,
+  authentikApiToken: servers.authentikApiToken,
+  seerrApiKey: servers.seerrApiKey,
 } satisfies Record<string, unknown>;
 
 function toServerPublic(row: ServerPublicSelectRow): ServerPublic {
-  const { embeddingApiKey, chatApiKey, ...rest } = row;
+  const {
+    embeddingApiKey,
+    chatApiKey,
+    authentikApiToken,
+    seerrApiKey,
+    ...rest
+  } = row;
   return {
-    ...(rest as Omit<ServerPublic, "hasChatApiKey" | "hasEmbeddingApiKey">),
+    ...(rest as Omit<
+      ServerPublic,
+      | "hasChatApiKey"
+      | "hasEmbeddingApiKey"
+      | "hasAuthentikApiToken"
+      | "hasSeerrApiKey"
+    >),
     hasEmbeddingApiKey: Boolean(embeddingApiKey),
     hasChatApiKey: Boolean(chatApiKey),
+    hasAuthentikApiToken: Boolean(authentikApiToken),
+    hasSeerrApiKey: Boolean(seerrApiKey),
   };
 }
 
@@ -595,6 +622,48 @@ export const startEmbedding = async ({ serverId }: { serverId: number }) => {
         ? error.message
         : "Failed to start embedding process",
     );
+  }
+};
+
+export interface SeerrConfigInput {
+  seerrUrl: string | null;
+  seerrInternalUrl: string | null;
+  seerrApiKey?: string | null;
+  seerrEnabled: boolean;
+}
+
+/**
+ * Save the Seerr (Jellyseerr/Overseerr-compatible) integration settings for a
+ * server. `seerrApiKey === undefined` keeps the stored key; `null` clears it.
+ */
+export const saveSeerrConfig = async ({
+  serverId,
+  seerrUrl,
+  seerrInternalUrl,
+  seerrApiKey,
+  seerrEnabled,
+}: {
+  serverId: number;
+} & SeerrConfigInput): Promise<void> => {
+  try {
+    const updateData: Partial<typeof servers.$inferInsert> = {
+      seerrUrl: seerrUrl ? seerrUrl.replace(/\/+$/, "") : null,
+      seerrInternalUrl: seerrInternalUrl
+        ? seerrInternalUrl.replace(/\/+$/, "")
+        : null,
+      seerrEnabled,
+      updatedAt: new Date(),
+    };
+
+    if (seerrApiKey !== undefined) {
+      updateData.seerrApiKey =
+        seerrApiKey && seerrApiKey.trim() !== "" ? seerrApiKey.trim() : null;
+    }
+
+    await db.update(servers).set(updateData).where(eq(servers.id, serverId));
+  } catch (error) {
+    console.error(`Error saving seerr config for server ${serverId}:`, error);
+    throw new Error("Failed to save Seerr configuration");
   }
 };
 

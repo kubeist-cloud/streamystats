@@ -7,7 +7,6 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { SideBar } from "@/components/SideBar";
 import { SuspenseLoading } from "@/components/SuspenseLoading";
-import { UpdateNotifier } from "@/components/UpdateNotifier";
 import { Separator } from "@/components/ui/separator";
 import {
   Sidebar,
@@ -17,6 +16,7 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
+import { resolveChatProviderForUser } from "@/lib/ai/resolve-provider";
 import { getServer, getServers } from "@/lib/db/server";
 import { getMe, isUserAdmin } from "@/lib/db/users";
 import { DEFAULT_TIMEZONE } from "@/lib/timezone";
@@ -41,7 +41,6 @@ async function SideBarContent({ params }: { params: Promise<{ id: string }> }) {
   return (
     <>
       <SideBar servers={servers} me={me} allowedToCreateServer={isAdmin} />
-      {isAdmin && <UpdateNotifier />}
     </>
   );
 }
@@ -53,7 +52,14 @@ async function HeaderContent({ params }: { params: Promise<{ id: string }> }) {
     getMe(),
   ]);
 
-  const chatConfigured = !!(server?.chatProvider && server?.chatModel);
+  const resolvedProvider =
+    server && me
+      ? await resolveChatProviderForUser({
+          serverId: server.id,
+          userId: me.id,
+        })
+      : null;
+  const chatConfigured = resolvedProvider !== null;
 
   return (
     <div className="flex flex-col sm:flex-row sm:items-center p-4 gap-2 relative">
@@ -69,7 +75,11 @@ async function HeaderContent({ params }: { params: Promise<{ id: string }> }) {
             me={me ?? undefined}
             server={
               server
-                ? { url: server.url, internalUrl: server.internalUrl }
+                ? {
+                    url: server.url,
+                    internalUrl: server.internalUrl,
+                    seerrUrl: server.seerrUrl,
+                  }
                 : undefined
             }
           />
@@ -85,7 +95,11 @@ async function HeaderContent({ params }: { params: Promise<{ id: string }> }) {
           me={me ?? undefined}
           server={
             server
-              ? { url: server.url, internalUrl: server.internalUrl }
+              ? {
+                  url: server.url,
+                  internalUrl: server.internalUrl,
+                  seerrUrl: server.seerrUrl,
+                }
               : undefined
           }
         />

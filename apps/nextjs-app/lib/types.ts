@@ -13,10 +13,16 @@ export type {
 
 export type ServerPublic = Omit<
   DatabaseServer,
-  "apiKey" | "embeddingApiKey" | "chatApiKey"
+  | "apiKey"
+  | "embeddingApiKey"
+  | "chatApiKey"
+  | "authentikApiToken"
+  | "seerrApiKey"
 > & {
   hasEmbeddingApiKey: boolean;
   hasChatApiKey: boolean;
+  hasAuthentikApiToken: boolean;
+  hasSeerrApiKey: boolean;
 };
 
 // Type definitions for library statistics
