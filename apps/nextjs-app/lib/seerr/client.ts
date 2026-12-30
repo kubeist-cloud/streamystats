@@ -34,6 +34,8 @@ export interface SeerrMediaDetails extends SeerrSearchResult {
     name: string | null;
     episodeCount: number;
     availabilityStatus: SeerrAvailabilityStatus;
+    /** False when Seerr would drop it from a (non-4K) request. */
+    requestable: boolean;
   }[];
   requests: { id: number; status: number }[];
 }
@@ -385,6 +387,14 @@ export const createSeerrClient = (config: SeerrClientConfig): SeerrClient => {
       }
 
       const { mediaInfo } = result.data;
+      const requestStatuses = (seasonNumber: number): number[] =>
+        (mediaInfo?.requests ?? [])
+          .filter(
+            (r) =>
+              !r.is4k &&
+              r.seasons?.some((s) => s.seasonNumber === seasonNumber),
+          )
+          .map((r) => r.status);
       const seasonStatus = (seasonNumber: number): SeerrAvailabilityStatus => {
         const status = mapAvailabilityStatus(
           mediaInfo?.seasons?.find((s) => s.seasonNumber === seasonNumber)
@@ -392,14 +402,17 @@ export const createSeerrClient = (config: SeerrClientConfig): SeerrClient => {
         );
         // Seasons of a request that still waits for approval (1) or was just
         // approved (2) can be missing from mediaInfo.seasons.
-        const requested = mediaInfo?.requests?.some(
-          (r) =>
-            !r.is4k &&
-            (r.status === 1 || r.status === 2) &&
-            r.seasons?.some((s) => s.seasonNumber === seasonNumber),
+        const requested = requestStatuses(seasonNumber).some(
+          (s) => s === 1 || s === 2,
         );
         return status === "not_available" && requested ? "pending" : status;
       };
+      // Seerr skips seasons with an earlier request, unless that was declined
+      // (3) or completed (5), and skips specials unless an admin enabled them.
+      const isRequestable = (seasonNumber: number): boolean =>
+        seasonNumber > 0 &&
+        seasonStatus(seasonNumber) === "not_available" &&
+        requestStatuses(seasonNumber).every((s) => s === 3 || s === 5);
 
       return {
         ok: true,
@@ -420,6 +433,7 @@ export const createSeerrClient = (config: SeerrClientConfig): SeerrClient => {
               name: s.name ?? null,
               episodeCount: s.episodeCount ?? 0,
               availabilityStatus: seasonStatus(s.seasonNumber),
+              requestable: isRequestable(s.seasonNumber),
             })),
           requests: (mediaInfo?.requests ?? []).map(({ id, status }) => ({
             id,

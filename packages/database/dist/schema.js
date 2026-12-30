@@ -715,6 +715,9 @@ exports.watchlists = (0, pg_core_1.pgTable)("watchlists", {
     // Jellyfin-native playlist mirroring this watchlist, kept in sync on
     // every mutation. Null until the first successful sync.
     jellyfinPlaylistId: (0, pg_core_1.text)("jellyfin_playlist_id"),
+    // Visibility that playlist was last given. An API key cannot read it back
+    // from Jellyfin. Null for playlists made before this was recorded.
+    jellyfinPlaylistIsPublic: (0, pg_core_1.boolean)("jellyfin_playlist_is_public"),
     createdAt: (0, pg_core_1.timestamp)("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: (0, pg_core_1.timestamp)("updated_at", { withTimezone: true }).defaultNow().notNull(),
     // Full-text search vector - populated by database trigger

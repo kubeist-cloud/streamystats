@@ -220,7 +220,7 @@ assert.equal(matchSeerrUser([{ id: 8 }], { jellyfinUserId: null }), null);
     body: {
       id: 9,
       name: "Show",
-      seasons: [1, 2, 3, 4].map((seasonNumber) => ({ seasonNumber })),
+      seasons: [0, 1, 2, 3, 4, 5].map((seasonNumber) => ({ seasonNumber })),
       mediaInfo: {
         status: 4,
         seasons: [
@@ -230,6 +230,7 @@ assert.equal(matchSeerrUser([{ id: 8 }], { jellyfinUserId: null }), null);
         requests: [
           { id: 1, status: 1, seasons: [{ seasonNumber: 3 }] },
           { id: 2, status: 3, seasons: [{ seasonNumber: 4 }] },
+          { id: 3, status: 4, seasons: [{ seasonNumber: 5 }] },
         ],
       },
     },
@@ -240,8 +241,15 @@ assert.equal(matchSeerrUser([{ id: 8 }], { jellyfinUserId: null }), null);
   });
   assert.ok(details.ok);
   assert.deepEqual(
-    details.data.seasons?.map((s) => s.availabilityStatus),
-    ["available", "processing", "pending", "not_available"],
+    details.data.seasons?.map((s) => [s.availabilityStatus, s.requestable]),
+    [
+      ["not_available", false], // specials
+      ["available", false],
+      ["processing", false],
+      ["pending", false],
+      ["not_available", true], // declined before
+      ["not_available", false], // the earlier request failed
+    ],
   );
 }
 

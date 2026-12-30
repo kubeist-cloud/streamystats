@@ -977,6 +977,9 @@ export const watchlists = pgTable(
     // Jellyfin-native playlist mirroring this watchlist, kept in sync on
     // every mutation. Null until the first successful sync.
     jellyfinPlaylistId: text("jellyfin_playlist_id"),
+    // Visibility that playlist was last given. An API key cannot read it back
+    // from Jellyfin. Null for playlists made before this was recorded.
+    jellyfinPlaylistIsPublic: boolean("jellyfin_playlist_is_public"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 

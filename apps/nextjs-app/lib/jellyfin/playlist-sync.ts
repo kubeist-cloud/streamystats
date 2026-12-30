@@ -83,7 +83,10 @@ const createJellyfinPlaylist = async (
 
   const stored = await db
     .update(watchlists)
-    .set({ jellyfinPlaylistId: body.Id })
+    .set({
+      jellyfinPlaylistId: body.Id,
+      jellyfinPlaylistIsPublic: watchlist.isPublic,
+    })
     .where(
       and(
         eq(watchlists.id, watchlist.id),
@@ -127,24 +130,20 @@ const viewPlaylistAs = (server: Server, playlistId: string, userId: string) =>
   );
 
 /**
- * Who can see a playlist. An API key cannot read its visibility or shares
- * (/Playlists/{id} wants a user), so this looks as each of the other users:
- * all of them find a public playlist, only those it is shared with find a
- * private one. Null when Jellyfin gives no clear answer.
+ * The other users that can see a playlist, found by looking as each of them
+ * because an API key cannot read its shares. `isPrivate` is true when somebody
+ * cannot see it; if all can, it is either public or shared with everybody.
+ * Null when Jellyfin gives no clear answer.
  */
-const getPlaylistAudience = async (
+const getPlaylistViewers = async (
   server: Server,
   watchlist: SyncedWatchlist,
-): Promise<{ isPublic: boolean; viewerIds: string[] } | null> => {
+): Promise<{ viewerIds: string[]; isPrivate: boolean } | null> => {
   const res = await jellyfinFetch(server, "/Users");
   if (!res.ok) return null;
   const otherIds = ((await res.json()) as { Id: string }[])
     .map((user) => user.Id)
     .filter((id) => id !== watchlist.userId);
-  // Nobody to hide it from.
-  if (otherIds.length === 0) {
-    return { isPublic: watchlist.isPublic, viewerIds: [] };
-  }
   const statuses = await Promise.all(
     otherIds.map(
       async (id) =>
@@ -152,9 +151,18 @@ const getPlaylistAudience = async (
     ),
   );
   if (statuses.some((status) => status !== 200 && status !== 404)) return null;
-  const viewerIds = otherIds.filter((_, i) => statuses[i] === 200);
-  const isPublic = viewerIds.length === otherIds.length;
-  return { isPublic, viewerIds: isPublic ? [] : viewerIds };
+  return {
+    viewerIds: otherIds.filter((_, i) => statuses[i] === 200),
+    isPrivate: statuses.includes(404),
+  };
+};
+
+const recordVisibility = async (watchlist: SyncedWatchlist): Promise<void> => {
+  if (watchlist.jellyfinPlaylistIsPublic === watchlist.isPublic) return;
+  await db
+    .update(watchlists)
+    .set({ jellyfinPlaylistIsPublic: watchlist.isPublic })
+    .where(eq(watchlists.id, watchlist.id));
 };
 
 /**
@@ -167,8 +175,13 @@ const recreateJellyfinPlaylist = async (
   server: Server,
   watchlist: SyncedWatchlist,
   itemIds: string[],
-  viewerIds: string[],
 ): Promise<boolean> => {
+  const viewers = await getPlaylistViewers(server, watchlist);
+  // Of a public playlist everybody is a viewer; those are not shares.
+  const viewerIds =
+    viewers?.isPrivate || watchlist.jellyfinPlaylistIsPublic === false
+      ? (viewers?.viewerIds ?? [])
+      : [];
   if (!(await deletePlaylistItem(server, watchlist.jellyfinPlaylistId))) {
     return false;
   }
@@ -260,13 +273,7 @@ const updateJellyfinPlaylist = async (
       );
       if (!res.ok) {
         // Jellyfin 10.10 refuses this for API keys.
-        const audience = await getPlaylistAudience(server, watchlist);
-        return await recreateJellyfinPlaylist(
-          server,
-          watchlist,
-          itemIds,
-          audience?.viewerIds ?? [],
-        );
+        return await recreateJellyfinPlaylist(server, watchlist, itemIds);
       }
     }
     for (const chunk of chunks(itemIds, PLAYLIST_ITEM_CHUNK)) {
@@ -296,22 +303,22 @@ const updateJellyfinPlaylist = async (
       }),
     },
   );
-  if (metaRes.ok) return true;
-
-  // Refused, as usual for an API key.
-  const audience = await getPlaylistAudience(server, watchlist);
-  // Without a clear answer only a private list is recreated: better a new
-  // playlist than one that is still public.
-  if (
-    audience ? audience.isPublic !== watchlist.isPublic : !watchlist.isPublic
-  ) {
-    return await recreateJellyfinPlaylist(
-      server,
-      watchlist,
-      itemIds,
-      audience?.viewerIds ?? [],
-    );
+  if (metaRes.ok) {
+    await recordVisibility(watchlist);
+    return true;
   }
+
+  // Refused, as usual for an API key. A playlist from before visibility was
+  // recorded only counts as private when that can be seen; otherwise a private
+  // list is made anew, once.
+  const isPublic =
+    watchlist.jellyfinPlaylistIsPublic ??
+    (watchlist.isPublic ||
+      !(await getPlaylistViewers(server, watchlist))?.isPrivate);
+  if (isPublic !== watchlist.isPublic) {
+    return await recreateJellyfinPlaylist(server, watchlist, itemIds);
+  }
+  await recordVisibility(watchlist);
   await renamePlaylistItem(server, watchlist);
   return true;
 };
