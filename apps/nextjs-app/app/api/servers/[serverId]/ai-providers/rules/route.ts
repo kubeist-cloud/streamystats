@@ -5,6 +5,7 @@ import {
   getGroupRulesForServer,
   getKnownGroupsForServer,
   replaceGroupRulesForServer,
+  UnknownRuleProviderError,
 } from "@/lib/db/ai-providers";
 
 function jsonResponse(body: unknown, status = 200) {
@@ -105,10 +106,16 @@ export async function PUT(
     });
   }
 
-  const replaced = await replaceGroupRulesForServer({
-    serverId,
-    rules: parsed,
-  });
-
-  return jsonResponse({ data: { rules: replaced } });
+  try {
+    const replaced = await replaceGroupRulesForServer({
+      serverId,
+      rules: parsed,
+    });
+    return jsonResponse({ data: { rules: replaced } });
+  } catch (error) {
+    if (error instanceof UnknownRuleProviderError) {
+      return jsonResponse({ error: error.message }, 400);
+    }
+    throw error;
+  }
 }

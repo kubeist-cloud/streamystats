@@ -11,7 +11,7 @@ import {
   userExternalGroups,
   users,
 } from "@streamystats/database";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gt, lt, ne } from "drizzle-orm";
 import { getExclusionSettings } from "./exclusions";
 
 export type AiTaskTargetType =
@@ -139,9 +139,27 @@ export const updateAiTask = async ({
   serverId: number;
   input: Partial<AiTaskInput>;
 }): Promise<AiScheduledTask | null> => {
+  // Field by field: `input` can come straight from a client, and must not
+  // reach columns such as serverId. Drizzle skips undefined values.
   const [task] = await db
     .update(aiScheduledTasks)
-    .set({ ...input, updatedAt: new Date() })
+    .set({
+      name: input.name,
+      description: input.description,
+      prompt: input.prompt,
+      cronExpression: input.cronExpression,
+      timezone: input.timezone,
+      enabled: input.enabled,
+      targetType: input.targetType,
+      targetGroupName: input.targetGroupName,
+      targetUserIds: input.targetUserIds,
+      optInByDefault: input.optInByDefault,
+      allowedToolGroups: input.allowedToolGroups,
+      aiProviderOverrideId: input.aiProviderOverrideId,
+      maxSteps: input.maxSteps,
+      maxSeerrRequests: input.maxSeerrRequests,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(aiScheduledTasks.id, taskId),
@@ -289,7 +307,8 @@ export const getMyRecentTaskRuns = async ({
 
 /**
  * Timestamp of the user's most recent manually-triggered run for a task.
- * Used to rate-limit user-initiated "run now" requests.
+ * Used to rate-limit user-initiated "run now" requests. Skipped runs did
+ * nothing, so they do not count.
  */
 export const getLastManualUserRunAt = async ({
   taskId,
@@ -303,12 +322,43 @@ export const getLastManualUserRunAt = async ({
       eq(aiTaskRuns.taskId, taskId),
       eq(aiTaskRuns.userId, userId),
       eq(aiTaskRuns.trigger, "manual_user"),
+      ne(aiTaskRuns.status, "skipped"),
     ),
     orderBy: desc(aiTaskRuns.createdAt),
     columns: { createdAt: true },
   });
 
   return run?.createdAt ?? null;
+};
+
+export const MANUAL_USER_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
+
+/**
+ * Whether an earlier self-started run of this user is less than an hour old.
+ * Looks at runs before `runId` only, so of two that start together the first
+ * one goes ahead.
+ */
+export const hasEarlierManualUserRun = async ({
+  taskId,
+  userId,
+  runId,
+}: {
+  taskId: number;
+  userId: string;
+  runId: number;
+}): Promise<boolean> => {
+  const run = await db.query.aiTaskRuns.findFirst({
+    where: and(
+      eq(aiTaskRuns.taskId, taskId),
+      eq(aiTaskRuns.userId, userId),
+      eq(aiTaskRuns.trigger, "manual_user"),
+      ne(aiTaskRuns.status, "skipped"),
+      lt(aiTaskRuns.id, runId),
+      gt(aiTaskRuns.createdAt, new Date(Date.now() - MANUAL_USER_COOLDOWN_MS)),
+    ),
+    columns: { id: true },
+  });
+  return run !== undefined;
 };
 
 /**
@@ -356,6 +406,40 @@ export function isUserEligibleForTask({
   const optedIn = preference?.optedIn ?? task.optInByDefault;
   return { targeted, optedIn: targeted && optedIn };
 }
+
+/**
+ * Whether a task still applies to a user right now: groups, exclusions and
+ * consent can change between queueing a run and starting it.
+ */
+export const getUserTaskEligibility = async ({
+  task,
+  userId,
+  preference,
+}: {
+  task: AiScheduledTask;
+  userId: string;
+  preference: Pick<AiTaskUserPreference, "optedIn"> | null;
+}): Promise<{ targeted: boolean; optedIn: boolean }> => {
+  const [groupRows, { excludedUserIds }] = await Promise.all([
+    db
+      .selectDistinct({ groupName: userExternalGroups.groupName })
+      .from(userExternalGroups)
+      .where(
+        and(
+          eq(userExternalGroups.serverId, task.serverId),
+          eq(userExternalGroups.userId, userId),
+        ),
+      ),
+    getExclusionSettings(task.serverId),
+  ]);
+  return isUserEligibleForTask({
+    task,
+    userId,
+    userGroups: groupRows.map((r) => r.groupName),
+    excludedUserIds,
+    preference,
+  });
+};
 
 /**
  * Enabled tasks that target the user, each with their effective opt-in

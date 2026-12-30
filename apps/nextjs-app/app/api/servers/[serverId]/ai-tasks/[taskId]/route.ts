@@ -6,6 +6,7 @@ import {
   type AiTaskTargetType,
   deleteAiTask,
   getAiTaskById,
+  getTasksVisibleToUser,
   updateAiTask,
 } from "@/lib/db/ai-tasks";
 import { postToJobServer } from "@/lib/job-server";
@@ -133,6 +134,7 @@ type Params = { serverId: string; taskId: string };
 
 /**
  * GET /api/servers/[serverId]/ai-tasks/[taskId]
+ * Admins can read every task, other users only the ones that target them.
  */
 export async function GET(
   request: NextRequest,
@@ -148,7 +150,11 @@ export async function GET(
     return jsonResponse({ error: "Invalid ID" }, 400);
   }
 
-  const task = await getAiTaskById({ taskId, serverId });
+  const task = auth.session.isAdmin
+    ? await getAiTaskById({ taskId, serverId })
+    : (await getTasksVisibleToUser({ serverId, userId: auth.session.id })).find(
+        (visible) => visible.task.id === taskId,
+      )?.task;
   if (!task) return jsonResponse({ error: "Task not found" }, 404);
 
   return jsonResponse({ data: task });

@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { type AiTaskTrigger, executeAiTaskForUser } from "@/lib/ai/task-runner";
+import { getInternalApiKey } from "@/lib/internal-api-key";
 
 export const maxDuration = 300;
 
@@ -18,9 +19,12 @@ const VALID_TRIGGERS = new Set<AiTaskTrigger>([
 ]);
 
 function checkInternalAuth(request: NextRequest): Response | null {
-  const expected = process.env.INTERNAL_API_KEY;
+  const expected = getInternalApiKey();
   if (!expected) {
-    return jsonResponse({ error: "INTERNAL_API_KEY is not configured" }, 503);
+    return jsonResponse(
+      { error: "INTERNAL_API_KEY or SESSION_SECRET must be configured" },
+      503,
+    );
   }
 
   const provided = request.headers.get("X-Internal-Api-Key") ?? "";
@@ -39,7 +43,7 @@ function checkInternalAuth(request: NextRequest): Response | null {
 /**
  * POST /api/internal/ai-tasks/execute
  * Called by the job-server to run one scheduled AI task for one user.
- * Authenticated by the shared INTERNAL_API_KEY — never exposed publicly.
+ * Authenticated by the shared internal key — never exposed publicly.
  */
 export async function POST(request: NextRequest) {
   const authError = checkInternalAuth(request);

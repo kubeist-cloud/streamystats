@@ -713,7 +713,8 @@ export type ReplaceWatchlistItemsResult =
   | { ok: false; error: string };
 
 /**
- * Atomically replace all items in a watchlist the user owns. Existing rows are
+ * Atomically replace all items in a watchlist the user owns. An empty list
+ * clears it; a list without a single valid ID is rejected. Existing rows are
  * deleted and re-inserted with sequential positions inside one transaction.
  * Pass `aiTaskId`/`markAi` when an AI task curated the list to stamp
  * provenance (`source: "ai"`, `aiGeneratedAt`, `aiTaskId`). Without an
@@ -760,6 +761,15 @@ export const replaceWatchlistItems = async ({
     fetchedItems: fetched,
     allowedItemType: watchlist.allowedItemType,
   });
+
+  // Only an explicitly empty list clears the watchlist.
+  if (itemIds.length > 0 && valid.length === 0) {
+    return {
+      ok: false,
+      error:
+        "None of the given item IDs can be used in this watchlist; it was left unchanged",
+    };
+  }
 
   const markAiGenerated = markAi === true || (aiTaskId ?? null) !== null;
 

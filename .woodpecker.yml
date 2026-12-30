@@ -13,6 +13,7 @@ steps:
     image: docker.io/oven/bun:1.4.5
     commands:
       - bun install --frozen-lockfile
+      - bun run build:database
       - bun run typecheck
       - cd apps/nextjs-app && bun test lib/ai/ lib/seerr/ && cd ../job-server && bun test
     when:

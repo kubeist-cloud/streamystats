@@ -175,37 +175,25 @@ const toSeerrUser = (user: RawSeerrUser): SeerrUser => ({
   tvQuotaLimit: user.tvQuotaLimit ?? null,
 });
 
+const normalizeJellyfinId = (id: string | null | undefined) =>
+  (id ?? "").replaceAll("-", "").toLowerCase();
+
 /**
- * Match a Jellyfin user to a Seerr user: exact `jellyfinId`/`jellyfinUserId`
- * match wins, then a case-insensitive username/displayName/email match.
+ * The Seerr user linked to a Jellyfin user, by Jellyfin ID only: names can be
+ * changed and reused, and would let someone act as another person.
  */
 export const matchSeerrUser = (
   users: RawSeerrUser[],
-  {
-    jellyfinUserId,
-    jellyfinUsername,
-  }: { jellyfinUserId?: string | null; jellyfinUsername?: string | null },
+  { jellyfinUserId }: { jellyfinUserId?: string | null },
 ): SeerrUser | null => {
-  if (jellyfinUserId) {
-    const byId = users.find(
-      (u) =>
-        u.jellyfinId === jellyfinUserId || u.jellyfinUserId === jellyfinUserId,
-    );
-    if (byId) return toSeerrUser(byId);
-  }
-
-  if (jellyfinUsername) {
-    const target = jellyfinUsername.toLowerCase();
-    const byName = users.find((u) =>
-      [u.jellyfinUsername, u.username, u.displayName, u.email].some(
-        (candidate) =>
-          typeof candidate === "string" && candidate.toLowerCase() === target,
-      ),
-    );
-    if (byName) return toSeerrUser(byName);
-  }
-
-  return null;
+  const wanted = normalizeJellyfinId(jellyfinUserId);
+  if (!wanted) return null;
+  const linked = users.find(
+    (u) =>
+      normalizeJellyfinId(u.jellyfinId) === wanted ||
+      normalizeJellyfinId(u.jellyfinUserId) === wanted,
+  );
+  return linked ? toSeerrUser(linked) : null;
 };
 
 const USER_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -235,7 +223,6 @@ export interface SeerrClient {
   }) => Promise<SeerrApiResult<SeerrMediaDetails>>;
   resolveSeerrUser: (opts: {
     jellyfinUserId?: string | null;
-    jellyfinUsername?: string | null;
   }) => Promise<SeerrUser | null>;
   requestMediaAsUser: (opts: {
     seerrUserId: number;
@@ -414,9 +401,9 @@ export const createSeerrClient = (config: SeerrClientConfig): SeerrClient => {
       };
     },
 
-    resolveSeerrUser: async ({ jellyfinUserId, jellyfinUsername }) => {
+    resolveSeerrUser: async ({ jellyfinUserId }) => {
       const users = await fetchAllUsers();
-      return matchSeerrUser(users, { jellyfinUserId, jellyfinUsername });
+      return matchSeerrUser(users, { jellyfinUserId });
     },
 
     requestMediaAsUser: async ({

@@ -4,6 +4,7 @@ import {
   getAiTaskById,
   getLastManualUserRunAt,
   getTasksVisibleToUser,
+  MANUAL_USER_COOLDOWN_MS,
 } from "@/lib/db/ai-tasks";
 import { postToJobServer } from "@/lib/job-server";
 
@@ -20,13 +21,12 @@ function parseId(raw: string): number | null {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
-const MANUAL_USER_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
-
 type Params = { serverId: string; taskId: string };
 
 /**
  * POST /api/servers/[serverId]/ai-tasks/[taskId]/trigger
- * Admins may trigger for all targeted users or a specific `userId`.
+ * Admins may trigger for all targeted users, a specific `userId`, or only
+ * themselves with `self: true`.
  * Regular users may trigger for themselves only when the task targets
  * them and they're opted in, rate-limited to once per hour.
  */
@@ -60,12 +60,15 @@ export async function POST(
 
   if (session.isAdmin) {
     const onlyUserId =
-      typeof body.userId === "string" && body.userId.length > 0
-        ? body.userId
-        : undefined;
+      body.self === true
+        ? session.id
+        : typeof body.userId === "string" && body.userId.length > 0
+          ? body.userId
+          : undefined;
 
     const result = await postToJobServer("/api/jobs/ai-tasks/trigger", {
       taskId,
+      serverId,
       trigger: "manual_admin",
       ...(onlyUserId ? { userId: onlyUserId } : {}),
     });
@@ -114,6 +117,7 @@ export async function POST(
 
   const result = await postToJobServer("/api/jobs/ai-tasks/trigger", {
     taskId,
+    serverId,
     trigger: "manual_user",
     userId: session.id,
   });
@@ -122,6 +126,14 @@ export async function POST(
     return jsonResponse(
       { error: "Job server unreachable or refused the trigger" },
       result.status === 502 ? 502 : 500,
+    );
+  }
+  // Eligible, so nothing queued means a run of this hour is still waiting.
+  const queued = (result.data as { queuedCount?: number } | null)?.queuedCount;
+  if (queued === 0) {
+    return jsonResponse(
+      { error: "You can only run this task once per hour" },
+      429,
     );
   }
   return jsonResponse({ data: result.data });

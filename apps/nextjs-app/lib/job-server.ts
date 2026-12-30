@@ -1,5 +1,7 @@
 import "server-only";
 
+import { getInternalApiKey } from "./internal-api-key";
+
 const JOB_SERVER_URL =
   process.env.JOB_SERVER_URL && process.env.JOB_SERVER_URL !== "undefined"
     ? process.env.JOB_SERVER_URL
@@ -22,7 +24,10 @@ export async function postToJobServer(
   try {
     const response = await fetch(`${JOB_SERVER_URL}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Api-Key": getInternalApiKey() ?? "",
+      },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(15000),
     });

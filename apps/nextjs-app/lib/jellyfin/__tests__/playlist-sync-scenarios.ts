@@ -18,6 +18,7 @@ type WatchlistRow = {
 let watchlistRow: WatchlistRow = null;
 let watchlistItemRows: { itemId: string }[] = [];
 let watchlistIdRows: { id: number }[] = [];
+let watchlistDeleted = false;
 const updatedSets: Record<string, unknown>[] = [];
 
 // .where() must be awaitable AND expose .orderBy() — drizzle chains both ways.
@@ -41,7 +42,11 @@ const fakeDb = {
   update: () => ({
     set: (set: Record<string, unknown>) => {
       updatedSets.push(set);
-      return { where: async () => [] };
+      return {
+        where: () => ({
+          returning: async () => (watchlistDeleted ? [] : [{ id: 7 }]),
+        }),
+      };
     },
   }),
 };
@@ -231,6 +236,110 @@ assert.ok(
   "expected playlist recreation after 404",
 );
 assert.deepEqual(updatedSets, [{ jellyfinPlaylistId: "pl-2" }]);
+
+// --- Jellyfin refuses an API key: changes are made by recreating ---
+const refusing =
+  (current: { name: string; isPublic: boolean; itemIds: string[] }) =>
+  (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    if (method === "POST" && url.endsWith("/Playlists")) {
+      return { body: { Id: "pl-new" } };
+    }
+    if (method === "DELETE" && url.includes("/Playlists/pl-1/Items")) {
+      return { status: 404 };
+    }
+    if (method === "DELETE") return { status: 204 };
+    if (url.includes("/Playlists/pl-1/Items")) {
+      return {
+        body: {
+          Items: current.itemIds.map((Id) => ({ Id, PlaylistItemId: Id })),
+        },
+      };
+    }
+    if (method === "POST") return { status: 404 };
+    if (url.includes("/Items/pl-1")) return { body: { Name: current.name } };
+    // /Playlists/{id}: an API key only sees public playlists
+    return current.isPublic ? { body: { OpenAccess: true } } : { status: 404 };
+  };
+const sequence = (list: Call[]) =>
+  list
+    .filter((c) => c.method !== "GET")
+    .map((c) => `${c.method} ${new URL(c.url).pathname}`);
+const inSync = {
+  name: "Weekend Picks",
+  isPublic: false,
+  itemIds: ["b", "c"],
+};
+watchlistRow = { ...baseWatchlist, jellyfinPlaylistId: "pl-1" };
+
+calls = mockFetch(refusing(inSync));
+await syncWatchlistToJellyfin(1, 7);
+assert.deepEqual(
+  sequence(calls),
+  ["POST /Playlists/pl-1"],
+  "nothing differs, so the playlist keeps its ID",
+);
+
+for (const stale of [
+  { ...inSync, isPublic: true },
+  { ...inSync, name: "Old name" },
+]) {
+  calls = mockFetch(refusing(stale));
+  await syncWatchlistToJellyfin(1, 7);
+  assert.deepEqual(sequence(calls), [
+    "POST /Playlists/pl-1",
+    "DELETE /Items/pl-1",
+    "POST /Playlists",
+  ]);
+  assert.partialDeepStrictEqual(calls.at(-1)?.body, { IsPublic: false });
+}
+
+calls = mockFetch(refusing({ ...inSync, itemIds: ["a", "b"] }));
+await syncWatchlistToJellyfin(1, 7);
+assert.deepEqual(sequence(calls), [
+  "DELETE /Playlists/pl-1/Items",
+  "DELETE /Items/pl-1",
+  "POST /Playlists",
+]);
+
+// --- a watchlist deleted during the sync leaves no playlist behind ---
+watchlistRow = { ...baseWatchlist };
+watchlistDeleted = true;
+calls = mockFetch((_url, init) =>
+  init?.method === "POST" ? { body: { Id: "pl-late" } } : { status: 204 },
+);
+await syncWatchlistToJellyfin(1, 7);
+assert.deepEqual(sequence(calls), ["POST /Playlists", "DELETE /Items/pl-late"]);
+watchlistDeleted = false;
+
+// --- overlapping syncs: the newest contents are written last ---
+{
+  const written: string[][] = [];
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let first = true;
+  globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
+    const ids = (JSON.parse(String(init?.body)) as { Ids: string[] }).Ids;
+    if (first) {
+      first = false;
+      await gate;
+    }
+    written.push(ids);
+    return new Response(JSON.stringify({ Id: "pl-x" }), { status: 200 });
+  }) as typeof fetch;
+  watchlistItemRows = [{ itemId: "old" }];
+  const slow = syncWatchlistToJellyfin(1, 7);
+  await Bun.sleep(5);
+  watchlistItemRows = [{ itemId: "new" }];
+  const fast = syncWatchlistToJellyfin(1, 7);
+  await Bun.sleep(5);
+  release();
+  await Promise.all([slow, fast]);
+  assert.deepEqual(written, [["old"], ["new"]]);
+  watchlistItemRows = [{ itemId: "b" }, { itemId: "c" }];
+}
 
 // --- deleteJellyfinPlaylist ---
 calls = mockFetch(() => ({ status: 204 }));

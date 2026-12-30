@@ -11,6 +11,10 @@ import {
 import { generateText, stepCountIs } from "ai";
 import { and, eq } from "drizzle-orm";
 import { getAiProviderWithSecret } from "@/lib/db/ai-providers";
+import {
+  getUserTaskEligibility,
+  hasEarlierManualUserRun,
+} from "@/lib/db/ai-tasks";
 import { getServerWithSecrets } from "@/lib/db/server";
 import { formatLocalDate } from "@/lib/timezone";
 import { type ChatConfig, createChatModel } from "./providers";
@@ -237,6 +241,22 @@ export async function executeAiTaskForUser({
   };
 
   try {
+    const { optedIn } = await getUserTaskEligibility({
+      task,
+      userId,
+      preference: preference ?? null,
+    });
+    const skipReason = !optedIn
+      ? "The user no longer takes part in this automation"
+      : trigger === "manual_user" &&
+          (await hasEarlierManualUserRun({ taskId, userId, runId: run.id }))
+        ? "The user already ran this automation within the last hour"
+        : null;
+    if (skipReason) {
+      await finishRun({ status: "skipped", errorMessage: skipReason });
+      return { runId: run.id, status: "skipped", errorMessage: skipReason };
+    }
+
     const resolved = await resolveTaskProvider({ task, userId });
     const model = resolved ? createChatModel(resolved.config) : null;
 

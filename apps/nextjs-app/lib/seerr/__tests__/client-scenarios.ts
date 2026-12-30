@@ -116,32 +116,22 @@ const seerrUsers = [
   { id: 8, jellyfinUsername: "bob", displayName: "Bob", movieQuotaLimit: 5 },
 ];
 
+assert.equal(matchSeerrUser(seerrUsers, { jellyfinUserId: "jf-abc" })?.id, 7);
 assert.equal(
-  matchSeerrUser(seerrUsers, {
-    jellyfinUserId: "jf-abc",
-    jellyfinUsername: "bob",
-  })?.id,
-  7,
-);
-assert.equal(
-  matchSeerrUser([{ id: 9, jellyfinUserId: "jf-xyz" }], {
-    jellyfinUserId: "jf-xyz",
+  matchSeerrUser([{ id: 9, jellyfinUserId: "0AB1-c2" }], {
+    jellyfinUserId: "0ab1c2",
   })?.id,
   9,
+  "dashes and case do not matter in Jellyfin IDs",
 );
-assert.equal(matchSeerrUser(seerrUsers, { jellyfinUsername: "ALICE" })?.id, 7);
-assert.equal(matchSeerrUser(seerrUsers, { jellyfinUsername: "BOB" })?.id, 8);
 assert.equal(
-  matchSeerrUser(seerrUsers, {
-    jellyfinUserId: "nope",
-    jellyfinUsername: "n",
+  matchSeerrUser([{ id: 8, jellyfinUserId: "other", username: "bob" }], {
+    jellyfinUserId: "bob",
   }),
   null,
+  "names never select an account",
 );
-assert.equal(
-  matchSeerrUser(seerrUsers, { jellyfinUsername: "bob" })?.movieQuotaLimit,
-  5,
-);
+assert.equal(matchSeerrUser([{ id: 8 }], { jellyfinUserId: null }), null);
 
 // searchMedia sends X-Api-Key, normalizes, drops non-media rows
 {
@@ -282,14 +272,13 @@ assert.deepEqual(
 
   const user = await client().resolveSeerrUser({
     jellyfinUserId: "jf-target",
-    jellyfinUsername: "whatever",
   });
   assert.equal(user?.id, 100);
   assert.equal(user?.displayName, "Target");
   assert.equal(calls.length, 2);
 }
 
-// resolveSeerrUser falls back to case-insensitive username
+// resolveSeerrUser does not fall back to a name
 {
   // Distinct baseUrl to avoid the 5-minute user list cache from the test above.
   mockFetch(() => ({
@@ -298,10 +287,9 @@ assert.deepEqual(
     },
   }));
   const user = await client("http://seerr2.internal:5055").resolveSeerrUser({
-    jellyfinUserId: "missing",
-    jellyfinUsername: "karsten",
+    jellyfinUserId: "karsten",
   });
-  assert.equal(user?.id, 5);
+  assert.equal(user, null);
 }
 
 // testConnection

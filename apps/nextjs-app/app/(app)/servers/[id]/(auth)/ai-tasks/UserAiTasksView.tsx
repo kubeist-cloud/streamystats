@@ -1,13 +1,12 @@
 "use client";
 
 import type { AiTaskRun } from "@streamystats/database";
-import { ExternalLink, Play } from "lucide-react";
-import Link from "next/link";
+import { Play } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Streamdown } from "streamdown";
-import { SeerrLink, WatchlistLink } from "@/components/ChatDialog";
+import { createSummaryLinkComponents } from "@/components/ai-summary-links";
 import { FormattedDate } from "@/components/FormattedDate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -80,7 +79,11 @@ export function UserAiTasksView({
     try {
       const res = await fetch(
         `/api/servers/${serverId}/ai-tasks/${taskId}/trigger`,
-        { method: "POST" },
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ self: true }),
+        },
       );
       if (res.status === 429) {
         toast.error("You can only run this task once per hour");
@@ -260,67 +263,7 @@ function RunSummaryCard({
   seerrUrl: string | null;
 }) {
   const components = useMemo(
-    () => ({
-      a: ({
-        href,
-        children,
-      }: {
-        href?: string;
-        children?: React.ReactNode;
-      }) => {
-        if (href?.startsWith("item://")) {
-          const itemId = href.replace("item://", "");
-          return (
-            <Link
-              href={`/servers/${serverId}/library/${itemId}`}
-              className="text-primary hover:underline font-medium"
-            >
-              {children}
-            </Link>
-          );
-        }
-        if (href?.startsWith("watchlist://")) {
-          const watchlistId = href.replace("watchlist://", "");
-          return (
-            <WatchlistLink
-              watchlistId={watchlistId}
-              serverId={String(serverId)}
-            >
-              {children}
-            </WatchlistLink>
-          );
-        }
-        if (href?.startsWith("seerr://")) {
-          const [mediaType, tmdbId] = href.replace("seerr://", "").split("/");
-          if (
-            (mediaType === "movie" || mediaType === "tv") &&
-            tmdbId &&
-            /^\d+$/.test(tmdbId)
-          ) {
-            return (
-              <SeerrLink
-                mediaType={mediaType}
-                tmdbId={tmdbId}
-                seerrUrl={seerrUrl}
-              >
-                {children}
-              </SeerrLink>
-            );
-          }
-        }
-        return (
-          <a
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-primary hover:underline inline-flex items-center gap-0.5"
-          >
-            {children}
-            <ExternalLink className="h-3 w-3" />
-          </a>
-        );
-      },
-    }),
+    () => createSummaryLinkComponents({ serverId, seerrUrl }),
     [serverId, seerrUrl],
   );
 

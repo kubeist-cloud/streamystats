@@ -48,7 +48,6 @@ async function getSeerrContext(
 
   const seerrUser = await client.resolveSeerrUser({
     jellyfinUserId: session.id,
-    jellyfinUsername: session.name,
   });
   if (!seerrUser) {
     return {

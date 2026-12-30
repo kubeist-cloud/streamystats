@@ -10,6 +10,7 @@ import { and, eq } from "drizzle-orm";
 import type { PgBoss } from "pg-boss";
 import { nowIsoMicroUtc, publishJobEvent } from "../events/job-events";
 import { formatError } from "../utils/format-error";
+import { getInternalApiKey } from "../utils/internal-auth";
 import { getJobQueue } from "./queue";
 
 export const AI_TASK_JOB_NAMES = {
@@ -19,11 +20,14 @@ export const AI_TASK_JOB_NAMES = {
 
 const AI_TASK_SCHEDULE_KEY_PREFIX = "ai-task-";
 const AI_TASK_REQUEST_TIMEOUT_MS = 240_000;
+// Never retried: a run that failed or timed out may already have changed
+// watchlists or requested media, and a second run would do that again.
 const RUN_USER_SEND_OPTIONS = {
   expireInSeconds: 300,
-  retryLimit: 1,
-  retryDelay: 60,
+  retryLimit: 0,
 };
+// Matches the web app's limit of one self-started run per hour.
+const MANUAL_USER_COOLDOWN_SECONDS = 60 * 60;
 
 export type AiTaskTrigger = "scheduled" | "manual_admin" | "manual_user";
 
@@ -187,16 +191,22 @@ export async function resolveTaskTargetUsers({
 export async function dispatchAiTask({
   boss,
   taskId,
+  serverId,
   trigger,
   onlyUserId,
 }: {
   boss: PgBoss;
   taskId: number;
+  /** The server the caller acts for; a task of another server is not found. */
+  serverId: number;
   trigger: AiTaskTrigger;
   onlyUserId?: string;
 }): Promise<AiTaskDispatchResult> {
   const task = await db.query.aiScheduledTasks.findFirst({
-    where: eq(aiScheduledTasks.id, taskId),
+    where: and(
+      eq(aiScheduledTasks.id, taskId),
+      eq(aiScheduledTasks.serverId, serverId)
+    ),
   });
 
   if (!task) {
@@ -206,14 +216,25 @@ export async function dispatchAiTask({
     throw new Error(`AI task ${taskId} is disabled`);
   }
 
-  const userIds = await resolveTaskTargetUsers({ task, onlyUserId });
+  const eligibleUserIds = await resolveTaskTargetUsers({ task, onlyUserId });
 
-  for (const userId of userIds) {
-    await boss.send(
+  const userIds: string[] = [];
+  for (const userId of eligibleUserIds) {
+    const jobId = await boss.send(
       AI_TASK_JOB_NAMES.RUN_USER,
       { taskId: task.id, serverId: task.serverId, userId, trigger },
-      RUN_USER_SEND_OPTIONS,
+      {
+        ...RUN_USER_SEND_OPTIONS,
+        ...(trigger === "manual_user"
+          ? {
+              singletonKey: `${task.id}:${userId}`,
+              singletonSeconds: MANUAL_USER_COOLDOWN_SECONDS,
+            }
+          : {}),
+      },
     );
+    // null: the queue already took this user's run within the hour
+    if (jobId) userIds.push(userId);
   }
 
   console.log(
@@ -228,12 +249,13 @@ export async function dispatchAiTask({
  * ai-task-run-user job per eligible user.
  */
 export async function aiTaskDispatchWorker(job: {
-  data: { taskId: number };
+  data: { taskId: number; serverId: number };
 }): Promise<AiTaskDispatchResult> {
   const boss = await getJobQueue();
   return dispatchAiTask({
     boss,
     taskId: job.data.taskId,
+    serverId: job.data.serverId,
     trigger: "scheduled",
   });
 }
@@ -275,7 +297,7 @@ export async function aiTaskRunUserWorker(job: {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Internal-Api-Key": Bun.env.INTERNAL_API_KEY || "",
+          "X-Internal-Api-Key": getInternalApiKey() ?? "",
         },
         body: JSON.stringify({ taskId, userId, trigger }),
         signal: AbortSignal.timeout(AI_TASK_REQUEST_TIMEOUT_MS),

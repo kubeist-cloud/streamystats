@@ -1122,7 +1122,7 @@ function createRecommendationTools({
           message:
             enrichedRecs.length > 0
               ? `Found ${enrichedRecs.length} personalized recommendations with reasoning`
-              : "No unwatched library recommendations matched directly from watch history. Use getMostWatchedItems or getWatchHistory to understand the user's taste, then recommend library items or search for requestable titles.",
+              : "No unwatched library recommendations matched directly from watch history. Use getUserMostWatchedMovies, getUserMostWatchedSeries or getHistoryByFilters to understand the user's taste, then recommend library items or search for requestable titles.",
         };
       },
     }),
@@ -1442,7 +1442,6 @@ export function createAgentTools({
       ...createSeerrTools({
         serverId,
         userId,
-        userName,
         seerrConfig,
         allowRequests: groups.has("seerr_request"),
         maxRequests: maxSeerrRequests,

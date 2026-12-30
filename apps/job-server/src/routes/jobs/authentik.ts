@@ -1,11 +1,12 @@
 import { Hono } from "hono";
 import { getJobQueue } from "../../jobs/queue";
 import { AUTHENTIK_JOB_NAMES } from "../../jobs/authentik-sync-job";
+import { requireInternalKey } from "../../utils/internal-auth";
 import { getServerById } from "./utils";
 
 const app = new Hono();
 
-app.post("/trigger-authentik-sync", async (c) => {
+app.post("/trigger-authentik-sync", requireInternalKey, async (c) => {
   try {
     const { serverId } = await c.req.json();
 

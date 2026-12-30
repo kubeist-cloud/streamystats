@@ -3,9 +3,10 @@
 import type { AiTaskRun } from "@streamystats/database";
 import { History, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Streamdown } from "streamdown";
+import { createSummaryLinkComponents } from "@/components/ai-summary-links";
 import { FormattedDate } from "@/components/FormattedDate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -49,6 +50,7 @@ interface AiTasksManagerProps {
   tasks: AiTaskWithStats[];
   providers: AiProviderPublic[];
   users: Array<{ id: string; name: string }>;
+  seerrUrl: string | null;
 }
 
 function targetBadge(task: AiTaskWithStats): string {
@@ -74,6 +76,7 @@ export function AiTasksManager({
   tasks,
   providers,
   users,
+  seerrUrl,
 }: AiTasksManagerProps) {
   const router = useRouter();
   const [formOpen, setFormOpen] = useState(false);
@@ -351,7 +354,14 @@ export function AiTasksManager({
             ) : historyRuns.length === 0 ? (
               <p className="text-sm text-muted-foreground">No runs yet.</p>
             ) : (
-              historyRuns.map((run) => <RunCard key={run.id} run={run} />)
+              historyRuns.map((run) => (
+                <RunCard
+                  key={run.id}
+                  run={run}
+                  serverId={serverId}
+                  seerrUrl={seerrUrl}
+                />
+              ))
             )}
           </div>
         </SheetContent>
@@ -360,7 +370,19 @@ export function AiTasksManager({
   );
 }
 
-function RunCard({ run }: { run: AiTaskRun }) {
+function RunCard({
+  run,
+  serverId,
+  seerrUrl,
+}: {
+  run: AiTaskRun;
+  serverId: number;
+  seerrUrl: string | null;
+}) {
+  const components = useMemo(
+    () => createSummaryLinkComponents({ serverId, seerrUrl }),
+    [serverId, seerrUrl],
+  );
   const [expanded, setExpanded] = useState(false);
   const userLabel = run.userId.slice(0, 8);
 
@@ -404,6 +426,7 @@ function RunCard({ run }: { run: AiTaskRun }) {
           )}
           {run.summaryText ? (
             <Streamdown
+              components={components}
               rehypePlugins={chatRehypePlugins}
               className="text-sm [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
             >

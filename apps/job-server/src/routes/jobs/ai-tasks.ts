@@ -7,8 +7,11 @@ import {
 } from "../../jobs/ai-task-scheduler";
 import { getJobQueue } from "../../jobs/queue";
 import { formatError } from "../../utils/format-error";
+import { requireInternalKey } from "../../utils/internal-auth";
 
 const app = new Hono();
+
+app.use("/ai-tasks/*", requireInternalKey);
 
 const VALID_TRIGGERS = new Set<AiTaskTrigger>([
   "scheduled",
@@ -34,7 +37,7 @@ app.post("/ai-tasks/sync-schedules", async (c) => {
 
 /**
  * POST /api/jobs/ai-tasks/trigger
- * Body: { taskId: number, trigger?: string, userId?: string }
+ * Body: { taskId: number, serverId: number, trigger?: string, userId?: string }
  * Enqueues one ai-task-run-user job per eligible user (or just userId).
  */
 app.post("/ai-tasks/trigger", async (c) => {
@@ -44,6 +47,11 @@ app.post("/ai-tasks/trigger", async (c) => {
 
     if (!Number.isSafeInteger(taskId) || taskId <= 0) {
       return c.json({ error: "taskId is required" }, 400);
+    }
+
+    const serverId = Number(body?.serverId);
+    if (!Number.isSafeInteger(serverId) || serverId <= 0) {
+      return c.json({ error: "serverId is required" }, 400);
     }
 
     const trigger: AiTaskTrigger = VALID_TRIGGERS.has(body?.trigger)
@@ -58,6 +66,7 @@ app.post("/ai-tasks/trigger", async (c) => {
     const result = await dispatchAiTask({
       boss,
       taskId,
+      serverId,
       trigger,
       onlyUserId,
     });

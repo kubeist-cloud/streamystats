@@ -38,6 +38,7 @@ export default async function AiTasksSettings(props: {
         tasks={tasks}
         providers={providers}
         users={users.map((u) => ({ id: u.id, name: u.name }))}
+        seerrUrl={server.seerrUrl}
       />
     </Container>
   );

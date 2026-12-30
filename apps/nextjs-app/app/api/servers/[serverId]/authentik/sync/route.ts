@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/api-auth";
+import { postToJobServer } from "@/lib/job-server";
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -30,33 +31,14 @@ export async function POST(
   if (serverId === null)
     return jsonResponse({ error: "Invalid server ID" }, 400);
 
-  const jobServerUrl =
-    process.env.JOB_SERVER_URL && process.env.JOB_SERVER_URL !== "undefined"
-      ? process.env.JOB_SERVER_URL
-      : "http://localhost:3005";
-
-  try {
-    const response = await fetch(
-      `${jobServerUrl}/api/jobs/trigger-authentik-sync`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serverId }),
-        signal: AbortSignal.timeout(10000),
-      },
+  const result = await postToJobServer("/api/jobs/trigger-authentik-sync", {
+    serverId,
+  });
+  if (!result.ok) {
+    return jsonResponse(
+      { error: "Failed to trigger authentik sync" },
+      result.status,
     );
-
-    const data: unknown = await response.json().catch(() => null);
-
-    if (!response.ok) {
-      return jsonResponse(
-        { error: "Failed to trigger authentik sync" },
-        response.status,
-      );
-    }
-
-    return jsonResponse({ data });
-  } catch {
-    return jsonResponse({ error: "Job server unreachable" }, 502);
   }
+  return jsonResponse({ data: result.data });
 }

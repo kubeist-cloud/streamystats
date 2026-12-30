@@ -291,7 +291,7 @@ export function ProviderFormDialog({
               type="password"
               placeholder={
                 isEdit && provider.hasApiKey
-                  ? "API key saved (enter new key to replace)"
+                  ? "Saved; enter it again if you change the provider or URL"
                   : PROVIDER_PRESETS[selectedPreset].requiresApiKey
                     ? "Required"
                     : "Optional"

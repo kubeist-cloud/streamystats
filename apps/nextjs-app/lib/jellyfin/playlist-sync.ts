@@ -75,7 +75,7 @@ const createJellyfinPlaylist = async (
     return null;
   }
 
-  await db
+  const stored = await db
     .update(watchlists)
     .set({ jellyfinPlaylistId: body.Id })
     .where(
@@ -83,15 +83,89 @@ const createJellyfinPlaylist = async (
         eq(watchlists.id, watchlist.id),
         eq(watchlists.serverId, watchlist.serverId),
       ),
-    );
+    )
+    .returning({ id: watchlists.id });
+
+  if (stored.length === 0) {
+    // The watchlist was deleted in the meantime; do not leave a copy behind.
+    await deletePlaylistItem(server, body.Id);
+    return null;
+  }
 
   return body.Id;
+};
+
+/** Deletes a playlist in Jellyfin; true when it is gone afterwards. */
+const deletePlaylistItem = async (
+  server: Server,
+  playlistId: string,
+): Promise<boolean> => {
+  const res = await jellyfinFetch(
+    server,
+    `/Items/${encodeURIComponent(playlistId)}`,
+    { method: "DELETE" },
+  );
+  if (!res.ok && res.status !== 404) {
+    console.error(
+      `[playlist-sync] Jellyfin returned ${res.status} deleting playlist ${playlistId}`,
+    );
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Jellyfin only lets the owner or an editor change a playlist, and an API key
+ * is neither. It may delete one and create one for a user, so changes that
+ * are refused are made that way. The old one goes first: a playlist that
+ * should be private must not stay visible.
+ */
+const recreateJellyfinPlaylist = async (
+  server: Server,
+  watchlist: Watchlist & { jellyfinPlaylistId: string },
+  itemIds: string[],
+): Promise<boolean> => {
+  if (!(await deletePlaylistItem(server, watchlist.jellyfinPlaylistId))) {
+    return false;
+  }
+  return (await createJellyfinPlaylist(server, watchlist, itemIds)) != null;
+};
+
+/**
+ * Whether name and visibility in Jellyfin already match the watchlist. An API
+ * key only finds public playlists through /Playlists/{id}; the caller has just
+ * listed the items, so "not found" means private here.
+ */
+const playlistMetadataMatches = async (
+  server: Server,
+  watchlist: Watchlist & { jellyfinPlaylistId: string },
+): Promise<boolean> => {
+  const id = encodeURIComponent(watchlist.jellyfinPlaylistId);
+  const [playlistRes, itemRes] = await Promise.all([
+    jellyfinFetch(server, `/Playlists/${id}`),
+    jellyfinFetch(
+      server,
+      `/Items/${id}?userId=${encodeURIComponent(watchlist.userId)}`,
+    ),
+  ]);
+  if ((!playlistRes.ok && playlistRes.status !== 404) || !itemRes.ok) {
+    throw new Error(
+      `Jellyfin returned ${playlistRes.status}/${itemRes.status} reading playlist ${watchlist.jellyfinPlaylistId}`,
+    );
+  }
+  const isPublic = playlistRes.ok
+    ? ((await playlistRes.json()) as { OpenAccess?: boolean }).OpenAccess ===
+      true
+    : false;
+  const { Name } = (await itemRes.json()) as { Name?: string };
+  return isPublic === watchlist.isPublic && Name === watchlist.name;
 };
 
 /**
  * Reconciles an existing Jellyfin playlist with the watchlist: clears all
  * current entries and re-adds the desired items in order when they differ,
- * then best-effort syncs name/visibility metadata.
+ * then syncs name and visibility. What Jellyfin refuses is done by making the
+ * playlist anew.
  */
 const updateJellyfinPlaylist = async (
   server: Server,
@@ -138,9 +212,8 @@ const updateJellyfinPlaylist = async (
         { method: "DELETE" },
       );
       if (!res.ok) {
-        console.error(
-          `[playlist-sync] Jellyfin returned ${res.status} removing entries from playlist ${playlistId}`,
-        );
+        // Jellyfin 10.10 refuses this for API keys.
+        return await recreateJellyfinPlaylist(server, watchlist, itemIds);
       }
     }
     for (const chunk of chunks(itemIds, PLAYLIST_ITEM_CHUNK)) {
@@ -170,16 +243,40 @@ const updateJellyfinPlaylist = async (
       }),
     },
   );
-  if (!metaRes.ok) {
-    console.error(
-      `[playlist-sync] Jellyfin returned ${metaRes.status} updating metadata of playlist ${playlistId}`,
-    );
+  if (!metaRes.ok && !(await playlistMetadataMatches(server, watchlist))) {
+    return await recreateJellyfinPlaylist(server, watchlist, itemIds);
   }
 
   return true;
 };
 
-const syncWatchlistToJellyfinInternal = async (
+// On globalThis, because Next.js can load this module once per bundle.
+const globalStore = globalThis as {
+  __playlistSyncQueues?: Map<string, Promise<boolean>>;
+};
+const syncQueues =
+  globalStore.__playlistSyncQueues ?? new Map<string, Promise<boolean>>();
+globalStore.__playlistSyncQueues = syncQueues;
+
+/**
+ * One sync per watchlist at a time. Each reads the watchlist when its turn
+ * comes, so the last one always leaves the newest contents in Jellyfin.
+ */
+const syncWatchlistToJellyfinInternal = (
+  serverId: number,
+  watchlistId: number,
+): Promise<boolean> => {
+  const key = `${serverId}:${watchlistId}`;
+  const previous = syncQueues.get(key) ?? Promise.resolve(true);
+  const current = previous.then(() => runWatchlistSync(serverId, watchlistId));
+  syncQueues.set(key, current);
+  void current.finally(() => {
+    if (syncQueues.get(key) === current) syncQueues.delete(key);
+  });
+  return current;
+};
+
+const runWatchlistSync = async (
   serverId: number,
   watchlistId: number,
 ): Promise<boolean> => {
@@ -244,16 +341,7 @@ export const deleteJellyfinPlaylist = async (
       return;
     }
 
-    const res = await jellyfinFetch(
-      server,
-      `/Items/${encodeURIComponent(jellyfinPlaylistId)}`,
-      { method: "DELETE" },
-    );
-    if (!res.ok && res.status !== 404) {
-      console.error(
-        `[playlist-sync] Jellyfin returned ${res.status} deleting playlist ${jellyfinPlaylistId}`,
-      );
-    }
+    await deletePlaylistItem(server, jellyfinPlaylistId);
   } catch (error) {
     console.error(
       `[playlist-sync] Failed to delete Jellyfin playlist ${jellyfinPlaylistId}:`,

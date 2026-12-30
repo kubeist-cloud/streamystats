@@ -20,6 +20,7 @@ import {
   testChatConnection as testChatConnectionDb,
 } from "@/lib/db/server";
 import { isUserAdmin } from "@/lib/db/users";
+import { postToJobServer } from "@/lib/job-server";
 
 export type { ChatAIConfig, ChatProvider };
 
@@ -85,7 +86,8 @@ export async function createAiProviderAction(
   if (!isAdmin) {
     throw new Error("Admin privileges required");
   }
-  const created = await createAiProvider({ serverId, ...input });
+  // The authorized ID goes last: `input` comes from the client.
+  const created = await createAiProvider({ ...input, serverId });
   revalidatePath(`/servers/${serverId}/settings/chat`);
   return created;
 }
@@ -99,7 +101,8 @@ export async function updateAiProviderAction(
   if (!isAdmin) {
     throw new Error("Admin privileges required");
   }
-  const updated = await updateAiProvider({ serverId, providerId, ...input });
+  // The authorized IDs go last: `input` comes from the client.
+  const updated = await updateAiProvider({ ...input, serverId, providerId });
   if (!updated) {
     throw new Error("Provider not found");
   }
@@ -169,7 +172,7 @@ export async function saveAuthentikConfigAction(
   if (!isAdmin) {
     throw new Error("Admin privileges required");
   }
-  await saveAuthentikConfig({ serverId, ...config });
+  await saveAuthentikConfig({ ...config, serverId });
   revalidatePath(`/servers/${serverId}/settings/chat`);
 }
 
@@ -181,29 +184,12 @@ export async function triggerAuthentikSyncAction(
     throw new Error("Admin privileges required");
   }
 
-  const jobServerUrl =
-    process.env.JOB_SERVER_URL && process.env.JOB_SERVER_URL !== "undefined"
-      ? process.env.JOB_SERVER_URL
-      : "http://localhost:3005";
-
-  try {
-    const response = await fetch(
-      `${jobServerUrl}/api/jobs/trigger-authentik-sync`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serverId }),
-        signal: AbortSignal.timeout(10000),
-      },
-    );
-
-    if (!response.ok) {
-      return { success: false, message: "Failed to trigger authentik sync" };
-    }
-    return { success: true, message: "Authentik group sync queued" };
-  } catch {
-    return { success: false, message: "Job server unreachable" };
-  }
+  const result = await postToJobServer("/api/jobs/trigger-authentik-sync", {
+    serverId,
+  });
+  return result.ok
+    ? { success: true, message: "Authentik group sync queued" }
+    : { success: false, message: "Failed to trigger authentik sync" };
 }
 
 /**

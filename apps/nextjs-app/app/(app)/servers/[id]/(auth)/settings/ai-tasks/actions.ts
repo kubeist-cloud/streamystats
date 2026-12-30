@@ -55,6 +55,7 @@ export async function triggerAiTaskAction(
   await requireAdmin(serverId);
   const result = await postToJobServer("/api/jobs/ai-tasks/trigger", {
     taskId,
+    serverId,
     trigger: "manual_admin",
     ...(userId ? { userId } : {}),
   });

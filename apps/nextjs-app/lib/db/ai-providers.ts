@@ -9,7 +9,7 @@ import {
   servers,
   userExternalGroups,
 } from "@streamystats/database";
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import type { ChatProvider } from "@/lib/ai/providers";
 
 export type AiProviderPublic = Omit<AiProvider, "apiKey"> & {
@@ -38,6 +38,21 @@ function slugify(name: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
   return slug || "provider";
+}
+
+const normalizeBaseUrl = (url: string | null | undefined) =>
+  (url ?? "").trim().replace(/\/+$/, "");
+
+/** Whether an update points a provider at another service or address. */
+export function movesToOtherEndpoint(
+  current: Pick<AiProvider, "provider" | "baseUrl">,
+  next: { provider?: string; baseUrl?: string | null },
+): boolean {
+  return (
+    (next.provider !== undefined && next.provider !== current.provider) ||
+    (next.baseUrl !== undefined &&
+      normalizeBaseUrl(next.baseUrl) !== normalizeBaseUrl(current.baseUrl))
+  );
 }
 
 export const getAiProvidersForServer = async ({
@@ -180,7 +195,8 @@ export const updateAiProvider = async ({
   name?: string;
   provider?: ChatProvider;
   baseUrl?: string | null;
-  // undefined keeps the stored key, null clears it
+  // undefined keeps the stored key (unless provider or endpoint change), null
+  // clears it
   apiKey?: string | null;
   model?: string;
   isDefault?: boolean;
@@ -219,7 +235,12 @@ export const updateAiProvider = async ({
     if (name !== undefined) updateData.name = name;
     if (provider !== undefined) updateData.provider = provider;
     if (baseUrl !== undefined) updateData.baseUrl = baseUrl;
-    if (apiKey !== undefined) updateData.apiKey = apiKey;
+    if (apiKey !== undefined) {
+      updateData.apiKey = apiKey;
+    } else if (movesToOtherEndpoint(existing[0], { provider, baseUrl })) {
+      // The stored key belongs to the old endpoint; never send it elsewhere.
+      updateData.apiKey = null;
+    }
     if (model !== undefined) updateData.model = model;
     if (isDefault !== undefined) updateData.isDefault = isDefault;
     if (enabled !== undefined) updateData.enabled = enabled;
@@ -264,7 +285,10 @@ export const getGroupRulesForServer = async ({
     .from(aiProviderGroupRules)
     .leftJoin(
       aiProviders,
-      eq(aiProviderGroupRules.aiProviderId, aiProviders.id),
+      and(
+        eq(aiProviderGroupRules.aiProviderId, aiProviders.id),
+        eq(aiProviders.serverId, aiProviderGroupRules.serverId),
+      ),
     )
     .where(eq(aiProviderGroupRules.serverId, serverId))
     .orderBy(asc(aiProviderGroupRules.priority), asc(aiProviderGroupRules.id));
@@ -275,8 +299,17 @@ export const getGroupRulesForServer = async ({
   }));
 };
 
+/** A rule names a provider that this server does not have. */
+export class UnknownRuleProviderError extends Error {
+  constructor() {
+    super("A rule refers to a provider that does not exist on this server");
+    this.name = "UnknownRuleProviderError";
+  }
+}
+
 /**
- * Replaces all group rules for a server atomically.
+ * Replaces all group rules for a server atomically. Rejects the whole set
+ * when a rule refers to a provider of another server.
  */
 export const replaceGroupRulesForServer = async ({
   serverId,
@@ -286,6 +319,22 @@ export const replaceGroupRulesForServer = async ({
   rules: GroupRuleInput[];
 }): Promise<AiProviderGroupRuleWithProvider[]> => {
   await db.transaction(async (tx) => {
+    const providerIds = [...new Set(rules.map((rule) => rule.aiProviderId))];
+    if (providerIds.length > 0) {
+      const own = await tx
+        .select({ id: aiProviders.id })
+        .from(aiProviders)
+        .where(
+          and(
+            eq(aiProviders.serverId, serverId),
+            inArray(aiProviders.id, providerIds),
+          ),
+        );
+      if (own.length !== providerIds.length) {
+        throw new UnknownRuleProviderError();
+      }
+    }
+
     await tx
       .delete(aiProviderGroupRules)
       .where(eq(aiProviderGroupRules.serverId, serverId));

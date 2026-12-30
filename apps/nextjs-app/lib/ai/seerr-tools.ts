@@ -2,7 +2,7 @@ import "server-only";
 
 import { db, items } from "@streamystats/database";
 import { type ToolSet, tool } from "ai";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   createSeerrClient,
@@ -64,6 +64,7 @@ async function findLibraryMatches(
     .where(
       and(
         eq(items.serverId, serverId),
+        isNull(items.deletedAt),
         inArray(items.type, ["Movie", "Series"]),
         or(
           inArray(sql`${items.providerIds}->>'Tmdb'`, tmdbIds),
@@ -73,6 +74,9 @@ async function findLibraryMatches(
     );
 }
 
+const LIBRARY_LINK_HINT =
+  "If you mention titles in alreadyInLibrary, say they are already in the library and link them with [Title](item://jellyfinItemId); when jellyfinItemId is null, write the title without a link.";
+
 const seerrMediaTypeSchema = z
   .enum(["movie", "tv"])
   .describe("Seerr media type: 'movie' or 'tv'");
@@ -80,14 +84,12 @@ const seerrMediaTypeSchema = z
 export function createSeerrTools({
   serverId,
   userId,
-  userName,
   seerrConfig,
   allowRequests,
   maxRequests = Infinity,
 }: {
   serverId: number;
   userId: string;
-  userName?: string | null;
   seerrConfig: SeerrClientConfig;
   allowRequests: boolean;
   maxRequests?: number;
@@ -98,13 +100,12 @@ export function createSeerrTools({
   const resolveUser = async (): Promise<SeerrUser | null> =>
     client.resolveSeerrUser({
       jellyfinUserId: userId,
-      jellyfinUsername: userName ?? null,
     });
 
   const tools: ToolSet = {
     searchSeerrMedia: tool({
       description:
-        "Search Seerr (TMDB-backed request service) for movies and TV shows — including titles NOT in the local library. Use this when the user wants something new that may not be downloaded yet. Link results with [Title](seerr://movie/TMDB_ID) or [Title](seerr://tv/TMDB_ID). By default results only contain titles that can actually be requested — titles already in the library or already requested are excluded and listed in alreadyInLibrary instead.",
+        "Search Seerr (TMDB-backed request service) for movies and TV shows — including titles NOT in the local library. Use this when the user wants something new that may not be downloaded yet. Link results with [Title](seerr://movie/TMDB_ID) or [Title](seerr://tv/TMDB_ID). By default results only contain titles that can actually be requested, including shows with missing seasons (partiallyInLibrary) — titles already in the library or already requested are excluded; the ones in the library are listed in alreadyInLibrary instead.",
       inputSchema: z.object({
         query: z.string().describe("Search query (title, keywords)"),
         page: z
@@ -135,17 +136,29 @@ export function createSeerrTools({
         const matched = await findLibraryMatches(serverId, result.results);
         const jellyfinIdFor = (r: SeerrSearchResult) =>
           matchLibraryItem(r, matched);
+        // A show with missing seasons can still be requested.
+        const isPartialShow = (r: SeerrSearchResult) =>
+          r.mediaType === "tv" && r.availabilityStatus === "partial";
         const isInLibrary = (r: SeerrSearchResult) =>
-          r.availabilityStatus === "available" ||
-          r.availabilityStatus === "partial" ||
-          jellyfinIdFor(r) !== null;
+          !isPartialShow(r) &&
+          (r.availabilityStatus === "available" ||
+            r.availabilityStatus === "partial" ||
+            jellyfinIdFor(r) !== null);
+        const describe = (r: SeerrSearchResult) =>
+          isPartialShow(r)
+            ? {
+                ...r,
+                partiallyInLibrary: true,
+                jellyfinItemId: jellyfinIdFor(r),
+              }
+            : r;
         const isRequested = (r: SeerrSearchResult) =>
           r.availabilityStatus === "pending" ||
           r.availabilityStatus === "processing";
 
         if (onlyRequestable === false) {
           return {
-            results: result.results,
+            results: result.results.map(describe),
             totalResults: result.totalResults,
             alreadyInLibrary: result.results.filter(isInLibrary).map((r) => ({
               title: r.title,
@@ -168,13 +181,13 @@ export function createSeerrTools({
           (r) => !isInLibrary(r) && isRequested(r),
         ).length;
         return {
-          results: requestable,
+          results: requestable.map(describe),
           totalResults: result.totalResults,
           alreadyInLibrary,
           message:
             requestable.length > 0
-              ? `Found ${requestable.length} requestable result${requestable.length === 1 ? "" : "s"} for "${query}" (${alreadyInLibrary.length} already in the library${alreadyRequestedCount ? `, ${alreadyRequestedCount} already requested` : ""} — excluded). NEVER present titles listed in alreadyInLibrary as requestable or with seerr:// links — link them with [Title](item://jellyfinItemId) instead and say they are already in the library.`
-              : `No requestable Seerr results for "${query}" — everything found is already in the library or already requested. If you mention the titles in alreadyInLibrary, link them with [Title](item://jellyfinItemId) and say they are already in the library.`,
+              ? `Found ${requestable.length} requestable result${requestable.length === 1 ? "" : "s"} for "${query}" (${alreadyInLibrary.length} already in the library${alreadyRequestedCount ? `, ${alreadyRequestedCount} already requested` : ""} — excluded). NEVER present titles listed in alreadyInLibrary as requestable or with seerr:// links. ${LIBRARY_LINK_HINT}${requestable.some(isPartialShow) ? " Results with partiallyInLibrary true miss some seasons: use getSeerrMediaDetails to see which can be requested." : ""}`
+              : `No requestable Seerr results for "${query}" — everything found is already in the library or already requested. ${LIBRARY_LINK_HINT}`,
         };
       },
     }),
@@ -270,69 +283,76 @@ export function createSeerrTools({
               "The media request limit for this conversation has been reached.",
           };
         }
-
-        const details = await client.getMediaDetails({ mediaType, tmdbId });
-        if (!details.ok) {
-          return {
-            requested: false,
-            message: `Could not check availability: ${details.error}`,
-          };
-        }
-
-        const status = details.data.availabilityStatus;
-        if (status === "available") {
-          return {
-            requested: false,
-            alreadyAvailable: true,
-            title: details.data.title,
-            message: `"${details.data.title}" is already available in the library.`,
-          };
-        }
-        if (status === "pending" || status === "processing") {
-          return {
-            requested: false,
-            alreadyRequested: true,
-            title: details.data.title,
-            message: `"${details.data.title}" already has a pending/processing request.`,
-          };
-        }
-
-        const seerrUser = await resolveUser();
-        if (!seerrUser) {
-          return {
-            requested: false,
-            message:
-              "No Seerr account is linked to your Jellyfin user, so the request cannot be submitted.",
-          };
-        }
-
-        const result = await client.requestMediaAsUser({
-          seerrUserId: seerrUser.id,
-          mediaType,
-          mediaId: tmdbId,
-          seasons,
-          is4k,
-        });
-
-        if (!result.ok) {
-          return { requested: false, message: result.error };
-        }
-
+        // Taken before the first await, so that parallel calls count too, and
+        // given back when nothing was requested.
         requestsUsed += 1;
-        const autoApproved = result.data.request.status === "approved";
-        return {
-          requested: true,
-          autoApproved,
-          title: details.data.title,
-          status: result.data.request.status,
-          requestsRemaining:
-            maxRequests === Infinity
-              ? undefined
-              : Math.max(0, maxRequests - requestsUsed),
-          message: autoApproved
-            ? `"${details.data.title}" requested and auto-approved.`
-            : `"${details.data.title}" requested — pending approval.`,
-        };
+        let requested = false;
+        try {
+          const details = await client.getMediaDetails({ mediaType, tmdbId });
+          if (!details.ok) {
+            return {
+              requested: false,
+              message: `Could not check availability: ${details.error}`,
+            };
+          }
+
+          const status = details.data.availabilityStatus;
+          if (status === "available") {
+            return {
+              requested: false,
+              alreadyAvailable: true,
+              title: details.data.title,
+              message: `"${details.data.title}" is already available in the library.`,
+            };
+          }
+          if (status === "pending" || status === "processing") {
+            return {
+              requested: false,
+              alreadyRequested: true,
+              title: details.data.title,
+              message: `"${details.data.title}" already has a pending/processing request.`,
+            };
+          }
+
+          const seerrUser = await resolveUser();
+          if (!seerrUser) {
+            return {
+              requested: false,
+              message:
+                "No Seerr account is linked to your Jellyfin user, so the request cannot be submitted.",
+            };
+          }
+
+          const result = await client.requestMediaAsUser({
+            seerrUserId: seerrUser.id,
+            mediaType,
+            mediaId: tmdbId,
+            seasons,
+            is4k,
+          });
+
+          if (!result.ok) {
+            return { requested: false, message: result.error };
+          }
+
+          requested = true;
+          const autoApproved = result.data.request.status === "approved";
+          return {
+            requested: true,
+            autoApproved,
+            title: details.data.title,
+            status: result.data.request.status,
+            requestsRemaining:
+              maxRequests === Infinity
+                ? undefined
+                : Math.max(0, maxRequests - requestsUsed),
+            message: autoApproved
+              ? `"${details.data.title}" requested and auto-approved.`
+              : `"${details.data.title}" requested — pending approval.`,
+          };
+        } finally {
+          if (!requested) requestsUsed -= 1;
+        }
       },
     });
   }

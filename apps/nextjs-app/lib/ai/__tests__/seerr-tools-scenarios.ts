@@ -47,6 +47,7 @@ const mkResult = (over: Record<string, unknown>) => ({
   ...over,
 });
 
+const submitted: number[] = [];
 let searchResults: ReturnType<typeof mkResult>[] = [];
 
 mock.module("@/lib/seerr/client", () => ({
@@ -56,10 +57,18 @@ mock.module("@/lib/seerr/client", () => ({
       results: searchResults,
       totalResults: searchResults.length,
     }),
-    getMediaDetails: async () => ({ ok: false, error: "not needed" }),
-    resolveSeerrUser: async () => null,
+    getMediaDetails: async () => ({
+      ok: true,
+      data: { title: "T", availabilityStatus: "not_available" },
+    }),
+    resolveSeerrUser: async () => ({ id: 1 }),
     getUserRequests: async () => ({ ok: true, results: [] }),
-    requestMediaAsUser: async () => ({ ok: false, error: "not needed" }),
+    requestMediaAsUser: async ({ mediaId }: { mediaId: number }) => {
+      submitted.push(mediaId);
+      return mediaId === 13
+        ? { ok: false, error: "refused" }
+        : { ok: true, data: { request: { status: "pending" } } };
+    },
   }),
 }));
 
@@ -68,7 +77,6 @@ const { createSeerrTools } = await import("../seerr-tools");
 const tools = createSeerrTools({
   serverId: 1,
   userId: "u1",
-  userName: "user",
   seerrConfig: {
     baseUrl: "http://seerr",
     publicUrl: "http://seerr",
@@ -166,6 +174,40 @@ searchResults = [
     true,
     "movie and tv TMDB IDs are separate namespaces",
   );
+}
+
+// --- a show with missing seasons stays requestable ---
+{
+  itemsRows = [mkItem({ id: "jf-show", type: "Series", tmdb: "77" })];
+  searchResults = [
+    mkResult({ tmdbId: 77, mediaType: "tv", availabilityStatus: "partial" }),
+  ];
+  const out = await tools.searchSeerrMedia.execute?.(
+    { query: "x", page: 1, onlyRequestable: true },
+    ctx,
+  );
+  assert.equal(out?.results?.length, 1);
+  assert.equal(out?.results?.[0].partiallyInLibrary, true);
+  assert.equal(out?.results?.[0].jellyfinItemId, "jf-show");
+  assert.equal(out?.alreadyInLibrary?.length, 0);
+}
+
+// --- parallel requests share one allowance; a refused one is given back ---
+{
+  const limited = createSeerrTools({
+    serverId: 1,
+    userId: "u1",
+    seerrConfig: { baseUrl: "http://s", publicUrl: null, apiKey: "k" },
+    allowRequests: true,
+    maxRequests: 2,
+  });
+  const request = (tmdbId: number) =>
+    limited.requestSeerrMedia.execute?.({ mediaType: "movie", tmdbId }, ctx);
+  assert.equal((await request(13))?.requested, false);
+  submitted.length = 0;
+  const outs = await Promise.all([1, 2, 3, 4].map(request));
+  assert.equal(outs.filter((o) => o?.requested).length, 2);
+  assert.equal(submitted.length, 2);
 }
 
 console.log("seerr-tools scenarios passed");
